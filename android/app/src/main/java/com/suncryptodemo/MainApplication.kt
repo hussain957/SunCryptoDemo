@@ -1,4 +1,4 @@
-package com.suncryptodemo
+package com.moonexchange
 
 import android.app.Application
 import com.facebook.react.PackageList

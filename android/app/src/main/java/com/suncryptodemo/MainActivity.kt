@@ -1,4 +1,4 @@
-package com.suncryptodemo
+package com.moonexchange
 
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
