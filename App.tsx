@@ -12,14 +12,17 @@ import AppNavigator from './src/navigation/AppNavigator';
 import { ThemeProvider } from './src/theme/ThemeContext';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { MarketProvider } from './src/context/MarketContext';
+import { AuthProvider } from './src/context/AuthContext';
 
 function App() {
   return (
     <SafeAreaProvider>
       <ThemeProvider>
-        <MarketProvider>
-          <AppNavigator />
-        </MarketProvider>
+        <AuthProvider>
+          <MarketProvider>
+            <AppNavigator />
+          </MarketProvider>
+        </AuthProvider>
       </ThemeProvider>
     </SafeAreaProvider>
   );

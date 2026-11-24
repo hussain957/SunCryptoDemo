@@ -1,28 +1,44 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { Appearance } from 'react-native';
+import React, { createContext, useContext, useState } from 'react';
+import { darkTokens, lightTokens } from './colors';
 
 export const lightColors = {
-  background: '#F5F5F5',
-  surface: '#FFFFFF',
-  surfaceLight: '#F0F0F0',
-  primary: '#F27405',
-  textPrimary: '#121212',
-  textSecondary: '#666666',
-  positive: '#2EBD85',
-  negative: '#F6465D',
-  border: '#E0E0E0',
+  ...lightTokens,
+  background: lightTokens.bg0,
+  surface: lightTokens.bg1,
+  surfaceLight: lightTokens.bg2,
+  card: lightTokens.bg1,
+  cardBg: lightTokens.cardBg,
+  cardSubtleBg: lightTokens.cardSubtleBg,
+  btnSecondaryBg: lightTokens.btnSecondaryBg,
+  btnPrimaryBg: lightTokens.btnPrimaryBg,
+  primary: lightTokens.accent,
+  textPrimary: lightTokens.text1,
+  textSecondary: lightTokens.text2,
+  text: lightTokens.text1,
+  subtext: lightTokens.text3,
+  positive: lightTokens.pos,
+  negative: lightTokens.neg,
+  border: lightTokens.borderDefault,
 };
 
 export const darkColors = {
-  background: '#16181E',
-  surface: '#1E2026',
-  surfaceLight: '#22252D',
-  primary: '#F27405',
-  textPrimary: '#FFFFFF',
-  textSecondary: '#848E9C',
-  positive: '#2EBD85',
-  negative: '#F6465D',
-  border: '#23272E',
+  ...darkTokens,
+  background: darkTokens.bg0,
+  surface: darkTokens.bg1,
+  surfaceLight: darkTokens.bg2,
+  card: darkTokens.bg1,
+  cardBg: darkTokens.cardBg,
+  cardSubtleBg: darkTokens.cardSubtleBg,
+  btnSecondaryBg: darkTokens.btnSecondaryBg,
+  btnPrimaryBg: darkTokens.btnPrimaryBg,
+  primary: darkTokens.accent,
+  textPrimary: darkTokens.text1,
+  textSecondary: darkTokens.text2,
+  text: darkTokens.text1,
+  subtext: darkTokens.text3,
+  positive: darkTokens.pos,
+  negative: darkTokens.neg,
+  border: darkTokens.borderDefault,
 };
 
 type ThemeContextType = {
@@ -34,7 +50,7 @@ type ThemeContextType = {
 const ThemeContext = createContext<ThemeContextType>({
   isDark: true,
   colors: darkColors,
-  toggleTheme: () => { },
+  toggleTheme: () => {},
 });
 
 export const ThemeProvider = ({ children }: { children: React.ReactNode }) => {
@@ -43,7 +59,13 @@ export const ThemeProvider = ({ children }: { children: React.ReactNode }) => {
   const toggleTheme = () => setIsDark(!isDark);
 
   return (
-    <ThemeContext.Provider value={{ isDark, colors: isDark ? darkColors : lightColors, toggleTheme }}>
+    <ThemeContext.Provider
+      value={{
+        isDark,
+        colors: isDark ? darkColors : lightColors,
+        toggleTheme,
+      }}
+    >
       {children}
     </ThemeContext.Provider>
   );

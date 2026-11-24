@@ -18,7 +18,8 @@ import {
     Platform,
     Dimensions,
     KeyboardAvoidingView,
-    Alert
+    Alert,
+    AppState
 } from 'react-native';
 import Svg, { Path, Rect, Circle, Polyline, Line } from 'react-native-svg';
 import { WebView } from 'react-native-webview';
@@ -84,11 +85,11 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
         .legend-val { margin-right: 6px; }
         .legend-btn { margin-left: 6px; cursor: pointer; color: ${textSecondary}; font-size: 14px; font-weight: bold; padding: 2px 6px; background: rgba(0,0,0,0.2); border-radius: 4px; }
         .legend-btn:active { background: rgba(0,0,0,0.5); }
-        body, html { margin: 0; padding: 0; background-color: transparent; overflow: hidden; width: 100%; min-height: 100%; }
+        body, html { margin: 0; padding: 0; background-color: ${bg}; overflow: hidden; width: 100%; min-height: 100%; }
         * { touch-action: none !important; -webkit-user-select: none; user-select: none; }
         * { touch-action: none !important; -webkit-user-select: none; user-select: none; }
         #chart1 { position: absolute; left: 0; right: 0; top: 0; }
-        #chart2 { position: absolute; left: 0; right: 0; display: block; border-top: 1px solid ${border}; }
+        #chart2 { position: absolute; left: 0; right: 0; display: none; border-top: 1px solid ${border}; }
         #chart3 { position: absolute; left: 0; right: 0; display: none; border-top: 1px solid ${border}; }
         #chart4 { position: absolute; left: 0; right: 0; display: none; border-top: 1px solid ${border}; }
         #chartRSI { position: absolute; left: 0; right: 0; display: none; border-top: 1px solid ${border}; }
@@ -123,7 +124,7 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
         try {
             const commonOptions = {
                 autoSize: true,
-                layout: { background: { type: 'solid', color: 'transparent' }, textColor: '${textSecondary}' },
+                layout: { background: { type: 'solid', color: '${bg}' }, textColor: '${textSecondary}' },
                 grid: { vertLines: { color: '${gridColor}' }, horzLines: { color: '${gridColor}' } },
                 rightPriceScale: { 
                     borderColor: '${border}',
@@ -140,7 +141,14 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
                     priceFormatter: function(price) {
                         if (price == null || isNaN(price)) return price;
                         var parts = Number(price).toFixed(${priceDecimal}).split('.');
-                        parts[0] = parts[0].replace(/\\B(?=(\\d{3})+(?!\\d))/g, ",");
+                        if (${isINR}) {
+                            var intPart = parts[0];
+                            var lastThree = intPart.slice(-3);
+                            var rest = intPart.slice(0, -3);
+                            parts[0] = rest ? rest.replace(/\\B(?=(\\d{2})+(?!\\d))/g, ",") + ',' + lastThree : lastThree;
+                        } else {
+                            parts[0] = parts[0].replace(/\\B(?=(\\d{3})+(?!\\d))/g, ",");
+                        }
                         return parts.join('.');
                     }
                 },
@@ -148,7 +156,7 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
                     mouseWheel: false,
                     pressedMouseMove: false,
                     horzTouchDrag: true,
-                    vertTouchDrag: false
+                    vertTouchDrag: true
                 },
                 handleScale: {
                     axisPressedMouseMove: { price: true, time: true },
@@ -164,7 +172,7 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
                     mouseWheel: false,
                     pressedMouseMove: false,
                     horzTouchDrag: true,
-                    vertTouchDrag: false
+                    vertTouchDrag: true
                 },
                 timeScale: { 
                     visible: true, 
@@ -332,9 +340,27 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
             const targets = allCharts.filter(c => c !== chart1);
             syncScale(chart1, targets);
 
+            // Prevent parent ScrollView from intercepting vertical drag on right price scale
+            var isScaleDragging = false;
+            document.addEventListener('touchstart', function(e) {
+                var touch = e.touches && e.touches[0];
+                if (!touch) return;
+                var totalW = window.innerWidth || document.documentElement.clientWidth || 400;
+                isScaleDragging = (touch.clientX > totalW - 75);
+            }, { passive: true });
+
+            document.addEventListener('touchmove', function(e) {
+                if (isScaleDragging) {
+                    if (e.cancelable) {
+                        e.preventDefault();
+                    }
+                }
+            }, { passive: false });
+
             // Double-tap on right price scale to reset to autoscale
             var lastScaleTap = 0;
             document.addEventListener('touchend', function(e) {
+                isScaleDragging = false;
                 var touch = e.changedTouches && e.changedTouches[0];
                 if (!touch) return;
                 var totalW = window.innerWidth || document.documentElement.clientWidth || 400;
@@ -347,7 +373,11 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
                     }
                     lastScaleTap = now;
                 }
-            });
+            }, { passive: true });
+
+            document.addEventListener('touchcancel', function(e) {
+                isScaleDragging = false;
+            }, { passive: true });
 
             window.removeIndicator = function(name) {
                 window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'removeIndicator', indicator: name }));
@@ -436,7 +466,14 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
             const formatPriceStr = (val) => {
                 if (val == null || isNaN(val)) return val;
                 var parts = Number(val).toFixed(window.currentPriceDecimal || ${priceDecimal}).split('.');
-                parts[0] = parts[0].replace(/\\B(?=(\\d{3})+(?!\\d))/g, ",");
+                if (window.isCurrentINR || ${isINR}) {
+                    var intPart = parts[0];
+                    var lastThree = intPart.slice(-3);
+                    var rest = intPart.slice(0, -3);
+                    parts[0] = rest ? rest.replace(/\\B(?=(\\d{2})+(?!\\d))/g, ",") + ',' + lastThree : lastThree;
+                } else {
+                    parts[0] = parts[0].replace(/\\B(?=(\\d{3})+(?!\\d))/g, ",");
+                }
                 return parts.join('.');
             };
 
@@ -718,9 +755,21 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
                 
                 const seriesOptions = {
                     priceFormat: {
-                        type: 'price',
-                        precision: window.currentPriceDecimal,
-                        minMove: 1 / Math.pow(10, window.currentPriceDecimal)
+                        type: 'custom',
+                        minMove: 1 / Math.pow(10, window.currentPriceDecimal || 2),
+                        formatter: function(val) {
+                            if (val == null || isNaN(val)) return '';
+                            var parts = Number(val).toFixed(window.currentPriceDecimal || 2).split('.');
+                            if (window.isCurrentINR || ${isINR}) {
+                                var intPart = parts[0];
+                                var lastThree = intPart.slice(-3);
+                                var rest = intPart.slice(0, -3);
+                                parts[0] = rest ? rest.replace(/\\B(?=(\\d{2})+(?!\\d))/g, ",") + ',' + lastThree : lastThree;
+                            } else {
+                                parts[0] = parts[0].replace(/\\B(?=(\\d{3})+(?!\\d))/g, ",");
+                            }
+                            return parts.join('.');
+                        }
                     },
                     autoscaleInfoProvider: (original) => {
                         const res = original();
@@ -1296,9 +1345,9 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
                                         var intPart = parts[0];
                                         var lastThree = intPart.slice(-3);
                                         var rest = intPart.slice(0, -3);
-                                        parts[0] = rest ? rest.replace(/\B(?=(\d{2})+(?!\d))/g, ",") + ',' + lastThree : lastThree;
+                                        parts[0] = rest ? rest.replace(/\\B(?=(\\d{2})+(?!\\d))/g, ",") + ',' + lastThree : lastThree;
                                     } else {
-                                        parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+                                        parts[0] = parts[0].replace(/\\B(?=(\\d{3})+(?!\\d))/g, ",");
                                     }
                                     return parts.join('.');
                                 }
@@ -1308,7 +1357,23 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
                         // Force all existing indicator series on chart1 to use the correct decimal precision 
                         // so they don't accidentally lock the price scale to default 2 decimals.
                         const newMinMove = 1 / Math.pow(10, message.priceDecimal);
-                        const newPriceFormat = { type: 'price', precision: message.priceDecimal, minMove: newMinMove };
+                        const newPriceFormat = {
+                            type: 'custom',
+                            minMove: newMinMove,
+                            formatter: function(val) {
+                                if (val == null || isNaN(val)) return '';
+                                var parts = Number(val).toFixed(message.priceDecimal).split('.');
+                                if (window.isCurrentINR) {
+                                    var intPart = parts[0];
+                                    var lastThree = intPart.slice(-3);
+                                    var rest = intPart.slice(0, -3);
+                                    parts[0] = rest ? rest.replace(/\\B(?=(\\d{2})+(?!\\d))/g, ",") + ',' + lastThree : lastThree;
+                                } else {
+                                    parts[0] = parts[0].replace(/\\B(?=(\\d{3})+(?!\\d))/g, ",");
+                                }
+                                return parts.join('.');
+                            }
+                        };
                         
                         [
                             ...(typeof maSeriesArr !== 'undefined' ? maSeriesArr : []),
@@ -1366,6 +1431,26 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
                             currentVolumeData = message.volumeData || [];
                         }
 
+                        if (!message.isLoadMore && message.symbol) {
+                            window.isCurrentINR = message.symbol.indexOf('INR') !== -1;
+                            chart1.applyOptions({
+                                localization: {
+                                    priceFormatter: function(price) {
+                                        if (price == null || isNaN(price)) return price;
+                                        var parts = Number(price).toFixed(window.currentPriceDecimal || 2).split('.');
+                                        if (window.isCurrentINR) {
+                                            var intPart = parts[0];
+                                            var lastThree = intPart.slice(-3);
+                                            var rest = intPart.slice(0, -3);
+                                            parts[0] = rest ? rest.replace(/\\B(?=(\\d{2})+(?!\\d))/g, ",") + ',' + lastThree : lastThree;
+                                        } else {
+                                            parts[0] = parts[0].replace(/\\B(?=(\\d{3})+(?!\\d))/g, ",");
+                                        }
+                                        return parts.join('.');
+                                    }
+                                }
+                            });
+                        }
                         updateMainSeriesData();
                         const processedVolumeData = currentVolumeData.map(v => {
                             const isUp = v.color === '#0ECB81' || v.color === '#02C076' || v.color === 'rgba(14, 203, 129, 0.3)';
@@ -2035,7 +2120,7 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
 `;
 };
 
-const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode = false, embedSymbol = '', embedDisplaySymbol = '', embedTheme = '', setScrollEnabled = null, priceDecimal = 2, onSelectSymbol }: any) => {
+const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode = false, embedSymbol = '', embedDisplaySymbol = '', embedTheme = '', setScrollEnabled = null, priceDecimal = 2, onSelectSymbol, onPriceUpdate, interval = '15m' }: any) => {
     const insets = useSafeAreaInsets();
     const safePriceDecimal = (priceDecimal !== undefined && priceDecimal !== null && !isNaN(Number(priceDecimal)) && priceDecimal !== '') ? Number(priceDecimal) : 2;
 
@@ -2043,7 +2128,15 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
     const displaySymbol = embedMode && embedDisplaySymbol ? embedDisplaySymbol : symbol.replace('USDT', '/USDT');
     const binanceWsSymbol = symbol.toLowerCase();
 
-    const [activeInterval, setActiveInterval] = useState('15m');
+    const [activeInterval, setActiveInterval] = useState(interval ? interval.toLowerCase() : '15m');
+
+    useEffect(() => {
+        if (interval && interval.toLowerCase() !== activeInterval.toLowerCase()) {
+            setActiveInterval(interval.toLowerCase());
+            changeChartState({ interval: interval.toLowerCase() });
+        }
+    }, [interval]);
+
     const [favorites, setFavorites] = useState(['15m', '1h', '4h', '1d']);
     const [chartReady, setChartReady] = useState(false);
     const [loadingData, setLoadingData] = useState(false);
@@ -2063,7 +2156,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
     const [showPicker, setShowPicker] = useState(false);
     const [pickerMode, setPickerMode] = useState('date');
     const [searchQuery, setSearchQuery] = useState('');
-    const [activeIndicators, setActiveIndicators] = useState(['Simple Moving Average', 'Volume']);
+    const [activeIndicators, setActiveIndicators] = useState(['Simple Moving Average']);
 
     // Indicator sub-settings
     const DEFAULT_COLORS = ['#FCD535', '#C056B9', '#0ECB81', '#3375FF', '#FF6838', '#00C7D8', '#8B5CF6', '#F97316', '#10B981', '#EF4444'];
@@ -2134,16 +2227,18 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
     useEffect(() => {
         const loadSettings = async () => {
             try {
-                const savedIndicators = await AsyncStorage.getItem('activeIndicators');
+                const storageKey = embedMode ? 'activeIndicators_embed' : 'activeIndicators';
+                const savedIndicators = await AsyncStorage.getItem(storageKey);
                 if (savedIndicators) {
                     const parsed = JSON.parse(savedIndicators);
                     if (Array.isArray(parsed) && parsed.length > 0) {
-                        setActiveIndicators(parsed);
+                        const filtered = parsed.filter((i: string) => i !== 'Volume' && i !== 'MACD');
+                        setActiveIndicators(filtered.length > 0 ? filtered : ['Simple Moving Average']);
                     } else {
-                        setActiveIndicators(['Simple Moving Average', 'Volume']);
+                        setActiveIndicators(['Simple Moving Average']);
                     }
                 } else {
-                    setActiveIndicators(['Simple Moving Average', 'Volume']);
+                    setActiveIndicators(['Simple Moving Average']);
                 }
                 const savedInterval = await AsyncStorage.getItem('activeInterval');
                 if (savedInterval) {
@@ -2153,18 +2248,19 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
             }
         };
         loadSettings();
-    }, []);
+    }, [embedMode]);
 
     useEffect(() => {
         const saveSettings = async () => {
             try {
-                await AsyncStorage.setItem('activeIndicators', JSON.stringify(activeIndicators));
+                const storageKey = embedMode ? 'activeIndicators_embed' : 'activeIndicators';
+                await AsyncStorage.setItem(storageKey, JSON.stringify(activeIndicators));
                 await AsyncStorage.setItem('activeInterval', activeInterval);
             } catch (e) {
             }
         };
         saveSettings();
-    }, [activeIndicators, activeInterval]);
+    }, [activeIndicators, activeInterval, embedMode]);
 
     const allIndicatorsList = [
         "52 Week High/Low",
@@ -2608,9 +2704,9 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
             const underlyingSymbol = symbol.endsWith('INR') ? symbol.replace('INR', 'USDT') : symbol;
 
-            // 1. Primary: Direct requested interval from SunCrypto API
+            // 1. Primary: Direct requested interval from SunCrypto API (fetch full available history limit=1500)
             let rawList: any[] = [];
-            const primaryUrl = `/api/kline/${symbol}/${currentInterval}?limit=500`;
+            const primaryUrl = `/api/kline/${symbol}/${currentInterval}?limit=1500`;
             try {
                 const response = await apiClient.get(primaryUrl);
                 const json = response.data;
@@ -2622,7 +2718,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
             // 2. If INR pair has very few candles, load underlying USDT from SunCrypto API converted by inrRate
             if (rawList.length < 50 && symbol.endsWith('INR')) {
                 try {
-                    const uRes = await apiClient.get(`/api/kline/${underlyingSymbol}/${currentInterval}?limit=500`);
+                    const uRes = await apiClient.get(`/api/kline/${underlyingSymbol}/${currentInterval}?limit=1500`);
                     const uJson = uRes.data;
                     const uKlines = (uJson && Array.isArray(uJson.klines)) ? uJson.klines : (Array.isArray(uJson) ? uJson : []);
                     if (uKlines.length > rawList.length) {
@@ -2638,8 +2734,6 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                     }
                 } catch (e) { }
             }
-
-
 
             if (rawList.length > 0) {
                 const parsedCandles: any[] = [];
@@ -2657,11 +2751,11 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                     cleanCandles = aggregateCandlesByInterval(cleanCandles, currentInterval);
                 }
 
-                const finalCandles: any[] = [];
-                const finalVolumes: any[] = [];
+                const allCandleData: any[] = [];
+                const allVolumeData: any[] = [];
 
                 cleanCandles.forEach(c => {
-                    finalCandles.push({
+                    allCandleData.push({
                         time: c.time,
                         open: c.open,
                         high: c.high,
@@ -2669,7 +2763,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                         close: c.close,
                         volume: c.volume
                     });
-                    finalVolumes.push({
+                    allVolumeData.push({
                         time: c.time,
                         value: c.volume,
                         turnover: c.turnover || 0,
@@ -2677,16 +2771,27 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                     });
                 });
 
-                if (finalCandles.length > 0) {
-                    oldestTime.current = finalCandles[0].time;
+                // Save full history list in ref for progressive 500-candle pagination on scroll
+                serverAllCandlesRef.current = allCandleData.map((c, idx) => ({
+                    candle: c,
+                    volume: allVolumeData[idx]
+                }));
+
+                // Take latest 500 candles for initial view
+                const initialChunkCandles = allCandleData.slice(Math.max(0, allCandleData.length - 500));
+                const initialChunkVolumes = allVolumeData.slice(Math.max(0, allVolumeData.length - 500));
+
+                if (initialChunkCandles.length > 0) {
+                    oldestTime.current = initialChunkCandles[0].time;
+                    lastAggregatedCandleRef.current = { ...initialChunkCandles[initialChunkCandles.length - 1] };
                 }
 
                 if (webviewRef.current) {
                     webviewRef.current.postMessage(JSON.stringify({
                         type: 'historical',
                         isLoadMore: false,
-                        candleData: finalCandles,
-                        volumeData: finalVolumes,
+                        candleData: initialChunkCandles,
+                        volumeData: initialChunkVolumes,
                         symbol: displaySymbol,
                         interval: activeInterval
                     }));
@@ -2704,7 +2809,8 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
         loadingMoreHistory.current = true;
         try {
             const currentInterval = activeInterval;
-            const oldestMs = oldestTime.current * 1000;
+            const curOldest = oldestTime.current;
+            const oldestMs = curOldest * 1000;
             const endTime = oldestMs - 1;
             const underlyingSymbol = symbol.endsWith('INR') ? symbol.replace('INR', 'USDT') : symbol;
 
@@ -2718,100 +2824,101 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                 } catch (e) { }
             }
 
-            let olderList: any[] = [];
+            let candleChunk: any[] = [];
+            let volumeChunk: any[] = [];
 
-            // 1. Try SunCrypto API with endTime query parameter
-            try {
-                const scUrl = `/api/kline/${symbol}/${currentInterval}?limit=500&endTime=${endTime}&closeTime=${endTime}`;
-                const scRes = await apiClient.get(scUrl);
-                const scJson = scRes.data;
-                const list = (scJson && Array.isArray(scJson.klines)) ? scJson.klines : (Array.isArray(scJson) ? scJson : []);
-                const validOlder = list.filter((k: any) => {
-                    const t = parseInt(k.openTime || k.time || 0);
-                    return t > 0 && t < oldestMs;
-                });
-                if (validOlder.length > 0) {
-                    olderList = validOlder;
+            // 1. Check local server cache for previous 500 candles before current oldestTime
+            if (serverAllCandlesRef.current && serverAllCandlesRef.current.length > 0) {
+                const olderItems = serverAllCandlesRef.current.filter(item => item.candle.time < curOldest);
+                if (olderItems.length > 0) {
+                    const chunk = olderItems.slice(Math.max(0, olderItems.length - 500));
+                    candleChunk = chunk.map(i => i.candle);
+                    volumeChunk = chunk.map(i => i.volume);
                 }
-            } catch (e) { }
-
-            // 2. Fetch older 500 candles via underlying venue klines with endTime if SunCrypto has no more older candles
-            if (olderList.length === 0) {
-                try {
-                    const bUrl = `https://fapi.binance.com/fapi/v1/klines?symbol=${underlyingSymbol}&interval=${currentInterval}&limit=500&endTime=${endTime}`;
-                    const bRes = await axios.get(bUrl);
-                    const bList = bRes.data;
-                    if (Array.isArray(bList) && bList.length > 0) {
-                        if (symbol.endsWith('INR')) {
-                            olderList = bList.map((item: any) => {
-                                return [
-                                    item[0],
-                                    (parseFloat(item[1]) * inrRate).toFixed(2),
-                                    (parseFloat(item[2]) * inrRate).toFixed(2),
-                                    (parseFloat(item[3]) * inrRate).toFixed(2),
-                                    (parseFloat(item[4]) * inrRate).toFixed(2),
-                                    item[5],
-                                    (parseFloat(item[7] || '0') * inrRate).toFixed(2),
-                                ];
-                            });
-                        } else {
-                            olderList = bList;
-                        }
-                    }
-                } catch (e) { }
             }
 
+            // 2. If local cache exhausted, try querying SunCrypto API with endTime query parameter
+            if (candleChunk.length === 0) {
+                let olderList: any[] = [];
+                try {
+                    const scUrl = `/api/kline/${symbol}/${currentInterval}?limit=500&endTime=${endTime}&closeTime=${endTime}`;
+                    const scRes = await apiClient.get(scUrl);
+                    const scJson = scRes.data;
+                    const list = (scJson && Array.isArray(scJson.klines)) ? scJson.klines : (Array.isArray(scJson) ? scJson : []);
+                    const validOlder = list.filter((k: any) => {
+                        const t = parseInt(k.openTime || k.time || 0);
+                        return t > 0 && t < oldestMs;
+                    });
+                    if (validOlder.length > 0) olderList = validOlder;
+                } catch (e) { }
 
-
-            if (olderList.length > 0) {
-                const parsedCandles: any[] = [];
-                olderList.forEach(item => {
-                    const p = parseCandleItem(item);
-                    if (p && p.time < oldestTime.current) parsedCandles.push(p);
-                });
-
-                const baseMap = new Map<number, any>();
-                parsedCandles.forEach(c => baseMap.set(c.time, c));
-                let cleanCandles = Array.from(baseMap.values()).sort((a, b) => a.time - b.time);
-
-                if (INTERVAL_SECONDS_MAP[currentInterval] > 900) {
-                    cleanCandles = aggregateCandlesByInterval(cleanCandles, currentInterval);
+                if (olderList.length === 0 && symbol.endsWith('INR')) {
+                    try {
+                        const uUrl = `/api/kline/${underlyingSymbol}/${currentInterval}?limit=500&endTime=${endTime}&closeTime=${endTime}`;
+                        const uRes = await apiClient.get(uUrl);
+                        const uJson = uRes.data;
+                        const uList = (uJson && Array.isArray(uJson.klines)) ? uJson.klines : (Array.isArray(uJson) ? uJson : []);
+                        const validOlder = uList.filter((k: any) => {
+                            const t = parseInt(k.openTime || k.time || 0);
+                            return t > 0 && t < oldestMs;
+                        });
+                        if (validOlder.length > 0) {
+                            olderList = validOlder.map((k: any) => ({
+                                ...k,
+                                symbol: symbol,
+                                open: (parseFloat(k.open) * inrRate).toFixed(2),
+                                high: (parseFloat(k.high) * inrRate).toFixed(2),
+                                low: (parseFloat(k.low) * inrRate).toFixed(2),
+                                close: (parseFloat(k.close) * inrRate).toFixed(2),
+                                quoteVolume: (parseFloat(k.quoteVolume || '0') * inrRate).toFixed(2),
+                            }));
+                        }
+                    } catch (e) { }
                 }
 
-                const candleData: any[] = [];
-                const volumeData: any[] = [];
-
-                cleanCandles.forEach(c => {
-                    candleData.push({
-                        time: c.time,
-                        open: c.open,
-                        high: c.high,
-                        low: c.low,
-                        close: c.close,
-                        volume: c.volume
+                if (olderList.length > 0) {
+                    const parsedCandles: any[] = [];
+                    olderList.forEach(item => {
+                        const p = parseCandleItem(item);
+                        if (p && p.time < curOldest) parsedCandles.push(p);
                     });
-                    volumeData.push({
-                        time: c.time,
-                        value: c.volume,
-                        turnover: c.turnover || 0,
-                        color: c.close >= c.open ? Colors.green : Colors.red
-                    });
-                });
 
-                if (candleData.length > 0) {
-                    oldestTime.current = candleData[0].time;
-                    if (webviewRef.current) {
-                        webviewRef.current.postMessage(JSON.stringify({
-                            type: 'historical',
-                            isLoadMore: true,
-                            candleData,
-                            volumeData
-                        }));
+                    const baseMap = new Map<number, any>();
+                    parsedCandles.forEach(c => baseMap.set(c.time, c));
+                    let cleanCandles = Array.from(baseMap.values()).sort((a, b) => a.time - b.time);
+
+                    if (INTERVAL_SECONDS_MAP[currentInterval] > 900) {
+                        cleanCandles = aggregateCandlesByInterval(cleanCandles, currentInterval);
                     }
-                } else {
-                    if (webviewRef.current) {
-                        webviewRef.current.postMessage(JSON.stringify({ type: 'resetLoadingMore' }));
-                    }
+
+                    cleanCandles.forEach(c => {
+                        candleChunk.push({
+                            time: c.time,
+                            open: c.open,
+                            high: c.high,
+                            low: c.low,
+                            close: c.close,
+                            volume: c.volume
+                        });
+                        volumeChunk.push({
+                            time: c.time,
+                            value: c.volume,
+                            turnover: c.turnover || 0,
+                            color: c.close >= c.open ? Colors.green : Colors.red
+                        });
+                    });
+                }
+            }
+
+            if (candleChunk.length > 0) {
+                oldestTime.current = candleChunk[0].time;
+                if (webviewRef.current) {
+                    webviewRef.current.postMessage(JSON.stringify({
+                        type: 'historical',
+                        isLoadMore: true,
+                        candleData: candleChunk,
+                        volumeData: volumeChunk
+                    }));
                 }
             } else {
                 if (webviewRef.current) {
@@ -2827,10 +2934,26 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
         }
     };
 
+    const wsReconnectTimerRef = useRef(null);
+    const wsPingTimerRef = useRef(null);
+    const lastAggregatedCandleRef = useRef<any>(null);
+
     // WebSocket Connection (SunCrypto Futures WS)
     const connectWebSocket = (currentInterval: string) => {
+        if (wsReconnectTimerRef.current) {
+            clearTimeout(wsReconnectTimerRef.current);
+            wsReconnectTimerRef.current = null;
+        }
+        if (wsPingTimerRef.current) {
+            clearInterval(wsPingTimerRef.current);
+            wsPingTimerRef.current = null;
+        }
         if (wsRef.current) {
-            wsRef.current.close();
+            try {
+                wsRef.current.onclose = null;
+                wsRef.current.close();
+            } catch (e) { }
+            wsRef.current = null;
         }
 
         const ws = new WebSocket(WS_BASE_URL || "wss://fpa.suncrypto.in/ws/public");
@@ -2853,31 +2976,62 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                 channel: 'ticker',
                 symbol: symbol
             }));
+
+            // Heartbeat keep-alive ping every 25 seconds
+            if (wsPingTimerRef.current) clearInterval(wsPingTimerRef.current);
+            wsPingTimerRef.current = setInterval(() => {
+                if (ws && ws.readyState === WebSocket.OPEN) {
+                    try {
+                        if (typeof (ws as any).ping === 'function') {
+                            (ws as any).ping();
+                        }
+                    } catch (e) { }
+                }
+            }, 25000);
         };
 
         let lastTickTime = 0;
-        let lastAggregatedCandle: any = null;
 
         ws.onmessage = (event) => {
             try {
                 const data = JSON.parse(event.data);
 
-                // Handle Ticker Updates
+                // Handle Ticker Updates (Live fast price)
                 if ((data.type === 'tickerSnapshot' || data.type === 'tickerUpdate') && data.data) {
                     const td = (data.data && data.data.data) || data.data;
                     if (td && td.lastPrice) {
                         const curSign = getCurrencySign(symbol);
                         const baseVol = parseFloat(td.volume || '0');
                         const quoteVol = parseFloat(td.quoteVolume || '0');
+                        const livePrice = td.lastPrice;
                         setTicker(prev => ({
                             ...prev,
-                            price: td.lastPrice,
+                            price: livePrice,
                             changePercent: td.priceChangePercent || prev.changePercent,
                             high: td.highPrice || prev.high,
                             low: td.lowPrice || prev.low,
                             volEth: baseVol >= 1000 ? `${(baseVol / 1000).toFixed(2)}K` : baseVol.toFixed(2),
                             volUsdt: quoteVol >= 1e6 ? `${curSign}${(quoteVol / 1e6).toFixed(2)}M` : `${curSign}${quoteVol.toFixed(2)}`,
                         }));
+                        onPriceUpdate?.(livePrice, td.priceChangePercent);
+
+                        // Also live-update the current candle close price in chart so chart price and top ticker are 100% matched!
+                        const pNum = parseFloat(livePrice);
+                        if (!isNaN(pNum) && chartReady && webviewRef.current && lastAggregatedCandleRef.current) {
+                            lastAggregatedCandleRef.current.close = pNum;
+                            if (pNum > lastAggregatedCandleRef.current.high) lastAggregatedCandleRef.current.high = pNum;
+                            if (pNum < lastAggregatedCandleRef.current.low) lastAggregatedCandleRef.current.low = pNum;
+                            webviewRef.current.postMessage(JSON.stringify({
+                                type: 'tick',
+                                candleData: { ...lastAggregatedCandleRef.current },
+                                volumeData: {
+                                    time: lastAggregatedCandleRef.current.time,
+                                    value: lastAggregatedCandleRef.current.volume || 0,
+                                    turnover: lastAggregatedCandleRef.current.turnover || 0,
+                                    color: lastAggregatedCandleRef.current.close >= lastAggregatedCandleRef.current.open ? Colors.green : Colors.red
+                                }
+                            }));
+                        }
                     }
                 }
 
@@ -2899,8 +3053,8 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                         const volume = parseFloat(k.volume || '0');
                         const turnover = parseFloat(k.quoteVolume || '0');
 
-                        // Throttle ticks to max 1 update per 200ms
-                        if (now - lastTickTime < 200) {
+                        // Throttle ticks to max 1 update per 100ms
+                        if (now - lastTickTime < 100) {
                             return;
                         }
                         lastTickTime = now;
@@ -2909,15 +3063,17 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                             ...prev,
                             price: close,
                         }));
+                        onPriceUpdate?.(String(close));
 
-                        let candleToSend = { time: candleTime, open, high, low, close, volume };
-                        if (span > 900 && lastAggregatedCandle && lastAggregatedCandle.time === candleTime) {
-                            lastAggregatedCandle.high = Math.max(lastAggregatedCandle.high, high);
-                            lastAggregatedCandle.low = Math.min(lastAggregatedCandle.low, low);
-                            lastAggregatedCandle.close = close;
-                            candleToSend = { ...lastAggregatedCandle };
+                        let candleToSend = { time: candleTime, open, high, low, close, volume, turnover };
+                        if (span > 900 && lastAggregatedCandleRef.current && lastAggregatedCandleRef.current.time === candleTime) {
+                            lastAggregatedCandleRef.current.high = Math.max(lastAggregatedCandleRef.current.high, high);
+                            lastAggregatedCandleRef.current.low = Math.min(lastAggregatedCandleRef.current.low, low);
+                            lastAggregatedCandleRef.current.close = close;
+                            lastAggregatedCandleRef.current.turnover = turnover;
+                            candleToSend = { ...lastAggregatedCandleRef.current };
                         } else {
-                            lastAggregatedCandle = { ...candleToSend };
+                            lastAggregatedCandleRef.current = { ...candleToSend };
                         }
 
                         webviewRef.current.postMessage(JSON.stringify({
@@ -2936,7 +3092,12 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
         };
 
         ws.onclose = () => {
-            setTimeout(() => connectWebSocket(currentInterval), 3000);
+            if (wsPingTimerRef.current) {
+                clearInterval(wsPingTimerRef.current);
+                wsPingTimerRef.current = null;
+            }
+            if (wsReconnectTimerRef.current) clearTimeout(wsReconnectTimerRef.current);
+            wsReconnectTimerRef.current = setTimeout(() => connectWebSocket(currentInterval), 2500);
         };
     };
 
@@ -2946,6 +3107,16 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
             fetchHistoricalData(activeInterval);
             connectWebSocket(activeInterval);
         }
+
+        // Auto-reconnect when app comes from background or screen is turned back on
+        const appStateSub = AppState.addEventListener('change', (nextAppState) => {
+            if (nextAppState === 'active' && chartReady) {
+                if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+                    fetchHistoricalData(activeInterval);
+                    connectWebSocket(activeInterval);
+                }
+            }
+        });
 
         // Periodic background poll every 10s to ensure candles keep flowing seamlessly even if WS hiccups
         const pollInterval = setInterval(() => {
@@ -2984,10 +3155,20 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
         }, 10000);
 
         return () => {
+            appStateSub.remove();
             clearInterval(pollInterval);
+            if (wsReconnectTimerRef.current) {
+                clearTimeout(wsReconnectTimerRef.current);
+                wsReconnectTimerRef.current = null;
+            }
+            if (wsPingTimerRef.current) {
+                clearInterval(wsPingTimerRef.current);
+                wsPingTimerRef.current = null;
+            }
             if (wsRef.current) {
                 wsRef.current.onclose = null; // Prevent auto-reconnect on unmount
                 wsRef.current.close();
+                wsRef.current = null;
             }
         };
     }, [activeInterval, chartReady, symbol]);
@@ -3015,7 +3196,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                 priceDecimal: safePriceDecimal, isINR: symbol.endsWith('INR')
             }));
         }
-    }, [safePriceDecimal, chartReady]);
+    }, [safePriceDecimal, symbol, chartReady]);
 
     useEffect(() => {
         if (webviewRef.current && chartReady) {
@@ -3084,6 +3265,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
     const scrollLockTimeout = useRef(null);
     const oldestTime = useRef(null);
     const loadingMoreHistory = useRef(false);
+    const serverAllCandlesRef = useRef<any[]>([]);
 
     const saveBase64ToGallery = async (base64Data) => {
         try {
@@ -3300,6 +3482,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                 )}
 
                 {/* Interval Tabs & Tools */}
+                {!embedMode && (
                 <View style={[styles.intervalTabs, { backgroundColor: dynamicBg, borderTopWidth: 1, borderTopColor: dynamicBorder, borderBottomWidth: 1, borderBottomColor: dynamicBorder }]}>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ alignItems: 'center' }}>
 
@@ -3363,45 +3546,11 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                         </TouchableOpacity>
                     </View>
                 </View>
+                )}
 
                 {/* Chart Area */}
                 <View
-                    onStartShouldSetResponderCapture={(e) => {
-                        const { locationX } = e.nativeEvent;
-                        const screenWidth = Dimensions.get('window').width;
-                        // Right price scale (width ~75px) or chart dragging
-                        if (locationX > screenWidth - 85) {
-                            if (setScrollEnabled) {
-                                setScrollEnabled(false);
-                                if (scrollLockTimeout.current) clearTimeout(scrollLockTimeout.current);
-                                scrollLockTimeout.current = setTimeout(() => {
-                                    if (setScrollEnabled) setScrollEnabled(true);
-                                }, 3000);
-                            }
-                        }
-                        return false;
-                    }}
-                    onTouchStart={(e) => {
-                        const { locationX } = e.nativeEvent;
-                        const screenWidth = Dimensions.get('window').width;
-                        if (locationX > screenWidth - 85 && setScrollEnabled) {
-                            setScrollEnabled(false);
-                        }
-                    }}
-                    onTouchEnd={() => {
-                        if (setScrollEnabled) {
-                            if (scrollLockTimeout.current) clearTimeout(scrollLockTimeout.current);
-                            scrollLockTimeout.current = setTimeout(() => {
-                                setScrollEnabled(true);
-                            }, 100);
-                        }
-                    }}
-                    onTouchCancel={() => {
-                        if (setScrollEnabled) {
-                            if (scrollLockTimeout.current) clearTimeout(scrollLockTimeout.current);
-                            setScrollEnabled(true);
-                        }
-                    }}
+                    onStartShouldSetResponderCapture={() => false}
                     style={[
                         styles.chartContainer,
                         {
@@ -3445,13 +3594,13 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                         />
                     )}
                     <WebView
-                        key={symbol}
+                        key={`${symbol}-${isLight ? 'light' : 'dark'}`}
                         ref={webviewRef}
                         source={{ html: getChartHtml(dynamicBg, dynamicTextPrimary, dynamicTextSecondary, dynamicBorder, embedMode, safePriceDecimal, symbol.endsWith("INR")) }}
                         onMessage={handleWebviewMessage}
-                        style={styles.webview}
-                        nestedScrollEnabled={false}
-                        scrollEnabled={false}
+                        style={[styles.webview, { backgroundColor: dynamicBg }]}
+                        nestedScrollEnabled={true}
+                        scrollEnabled={true}
                         bounces={false}
                         originWhitelist={['*']}
                         javaScriptEnabled={true}
@@ -3484,7 +3633,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                 </TouchableOpacity>
                             );
                         })}
-                        <View style={{ width: 1, backgroundColor: Colors.border, height: 12, marginHorizontal: 8, alignSelf: 'center' }} />
+                        <View style={{ width: 1, backgroundColor: dynamicBorder, height: 12, marginHorizontal: 8, alignSelf: 'center' }} />
                         {[
                             { label: 'VOL', full: 'Volume' },
                             { label: 'MACD', full: 'MACD' },
@@ -3502,12 +3651,12 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                     style={{ marginRight: 16 }}
                                     onPress={() => toggleIndicator(full)}
                                 >
-                                    <Text style={{ color: isActive ? ColorPath.lightgreen : Colors.textSecondary, fontSize: 12, fontWeight: isActive ? 'bold' : 'normal' }}>{label}</Text>
+                                    <Text style={{ color: isActive ? ColorPath.lightgreen : dynamicTextSecondary, fontSize: 12, fontWeight: isActive ? 'bold' : 'normal' }}>{label}</Text>
                                 </TouchableOpacity>
                             );
                         })}
                         <TouchableOpacity style={{ paddingHorizontal: 4 }} onPress={() => setIndicatorsModalVisible(true)}>
-                            <Svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={Colors.textSecondary} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <Svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={dynamicTextSecondary} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                 <Path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" />
                             </Svg>
                         </TouchableOpacity>
