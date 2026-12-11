@@ -287,7 +287,8 @@ export default function Quests({ navigation }: any) {
             <TouchableOpacity
               style={styles.claimBtn}
               activeOpacity={0.8}
-              onPress={() => handleClaim(quest.id)}>
+              onPress={() => handleClaim(quest.id)}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.claimBtnText}>Claim</Text>
             </TouchableOpacity>
           ) : isClaimed ? (
@@ -302,7 +303,8 @@ export default function Quests({ navigation }: any) {
                 if (quest.actionText === 'Verify') {
                   navigation?.navigate?.('Verification');
                 }
-              }}>
+              }}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.actionBtnText}>{quest.actionText} →</Text>
             </TouchableOpacity>
           )}

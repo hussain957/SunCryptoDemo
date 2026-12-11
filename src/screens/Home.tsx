@@ -5,7 +5,6 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  TextInput,
   AppState,
   Image,
   Modal,
@@ -14,9 +13,13 @@ import {
 } from 'react-native';
 import Svg, { Path, Defs, LinearGradient, Stop, Rect } from 'react-native-svg';
 import MoonLogo from '../components/MoonLogo';
+import { useIsFocused } from '@react-navigation/native';
 import { useTheme } from '../theme/ThemeContext';
 import { useMarket } from '../context/MarketContext';
 import { useAuth } from '../context/AuthContext';
+import { useNotifications } from '../context/NotificationContext';
+import WithdrawalLockModal from '../components/WithdrawalLockModal';
+import { formatFuturesWalletAmount, isWithdrawLockActive } from '../services/authApiService';
 import {
   Search,
   CreditCard,
@@ -41,6 +44,7 @@ import {
 } from 'lucide-react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import AuthModal from '../components/AuthModal';
+import AuthToast, { ToastVariant } from '../components/AuthToast';
 import {
   fetchTickersBatch,
   fetchAvailableSymbols,
@@ -101,11 +105,71 @@ function formatVolumeNumber(volStr?: string): string {
   return `Vol $${val.toFixed(1)}`;
 }
 
-export default function Home({ navigation }: any) {
+export default function Home({ navigation, route }: any) {
   const { colors, isDark } = useTheme();
   const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
+  const isFocused = useIsFocused();
   const insets = useSafeAreaInsets();
-  const { isLoggedIn, setIsLoggedIn, hideBalance, setHideBalance, user, logout } = useAuth();
+  const {
+    isLoggedIn,
+    setIsLoggedIn,
+    hideBalance,
+    setHideBalance,
+    user,
+    logout,
+    withdrawLockedUntil,
+    futuresWallets,
+    ensureFuturesAccount,
+    fetchFuturesWallet,
+  } = useAuth();
+  const { unreadCount } = useNotifications();
+  const [withdrawLockVisible, setWithdrawLockVisible] = useState(false);
+
+  const displayedTotalBalance =
+    isLoggedIn && futuresWallets.INR
+      ? formatFuturesWalletAmount(
+          futuresWallets.INR.inrBalance ?? futuresWallets.INR.walletBalance,
+          'INR',
+        )
+      : isLoggedIn
+        ? user.balance || '₹0.00'
+        : user.balance || '₹32,16,000';
+
+  useEffect(() => {
+    if (!isFocused || !isLoggedIn) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const acc = await ensureFuturesAccount({ force: false });
+        if (!cancelled && acc?.ready) {
+          await fetchFuturesWallet({ marginAsset: 'INR' });
+        }
+      } catch {
+        // Non-fatal silent balance refresh on Home
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isFocused, isLoggedIn, ensureFuturesAccount, fetchFuturesWallet]);
+
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastVariant, setToastVariant] = useState<ToastVariant>('success');
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const initialMsg = route?.params?.initialMessage;
+    const initialVar: ToastVariant = route?.params?.initialMessageVariant || 'success';
+    if (typeof initialMsg === 'string' && initialMsg.trim().length > 0) {
+      setToastMsg(initialMsg);
+      setToastVariant(initialVar);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = setTimeout(() => setToastMsg(null), 3800);
+    }
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, [route?.params?.initialMessage, route?.params?.initialMessageVariant]);
 
   const [activeMarketTab, setActiveMarketTab] = useState('Favs');
   const marketTabsScrollRef = useRef<any>(null);
@@ -160,7 +224,7 @@ export default function Home({ navigation }: any) {
         if (!isMounted) return;
 
         // Store server API sorted contract symbols per tab
-        setTabContractsMap({
+        const nextTabMap = {
           Gainers: gainersContracts.map((c) => c.name),
           Losers: losersContracts.map((c) => c.name),
           Volume: volumeContracts.map((c) => c.name),
@@ -168,7 +232,8 @@ export default function Home({ navigation }: any) {
           All: (availableSymbols && availableSymbols.length > 0)
             ? availableSymbols
             : defaultContracts.map((c) => c.name),
-        });
+        };
+        setTabContractsMap(nextTabMap);
 
         // Combine symbols from all endpoints + ticker list
         const symbolSet = new Set<string>();
@@ -207,8 +272,7 @@ export default function Home({ navigation }: any) {
         } else {
           setLoading(false);
         }
-      } catch (err) {
-        console.warn('Error loading home data:', err);
+      } catch {
         if (isMounted) setLoading(false);
       }
     };
@@ -332,22 +396,23 @@ export default function Home({ navigation }: any) {
               <TouchableOpacity
                 style={styles.avatarButton}
                 activeOpacity={0.8}
-                onPress={() => navigation?.navigate?.('Profile')}>
+                onPress={() => navigation?.navigate?.('Profile')}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.avatarText}>{user.initials || 'TR'}</Text>
               </TouchableOpacity>
 
-              <View style={styles.searchPill}>
+              <TouchableOpacity
+                style={styles.searchPill}
+                activeOpacity={0.8}
+                onPress={() => navigation?.navigate?.('AddInstrument')}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Search size={15} color={colors.text3 || '#71747A'} />
-                <TextInput
-                  style={styles.searchPillInput}
-                  placeholder="Search coins, pairs..."
-                  placeholderTextColor={colors.text3 || '#71747A'}
-                  value={searchQuery}
-                  onChangeText={setSearchQuery}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-              </View>
+                <Text
+                  numberOfLines={1}
+                  style={[styles.searchPillInput, { color: colors.text3 || '#71747A' }]}>
+                  Search coins, pairs...
+                </Text>
+              </TouchableOpacity>
 
               <View style={styles.headerIconsRow}>
                 <TouchableOpacity
@@ -370,9 +435,9 @@ export default function Home({ navigation }: any) {
                   style={styles.headerIconButton}
                   activeOpacity={0.6}
                   hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}
-                  onPress={() => { }}>
+                  onPress={() => navigation?.navigate?.('Notifications')}>
                   <Bell size={19} color={colors.text1 || '#FFFFFF'} />
-                  <View style={styles.bellBadgeDot} />
+                  {unreadCount > 0 && <View style={styles.bellBadgeDot} />}
                 </TouchableOpacity>
               </View>
             </View>
@@ -417,7 +482,7 @@ export default function Home({ navigation }: any) {
                 {/* Left Col: Balance & Hide numbers */}
                 <View style={styles.assetsLeftCol}>
                   <Text style={styles.balanceValueText}>
-                    {hideBalance ? '₹ ••••••' : user.balance || '₹32,16,000'}
+                    {hideBalance ? '₹ ••••••' : displayedTotalBalance}
                   </Text>
 
                   <TouchableOpacity
@@ -441,7 +506,8 @@ export default function Home({ navigation }: any) {
                   <TouchableOpacity
                     style={styles.depositBtn}
                     activeOpacity={0.8}
-                    onPress={() => navigation?.navigate?.('Deposit')}>
+                    onPress={() => navigation?.navigate?.('Deposit')}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <ArrowDownToLine size={15} color="#FFFFFF" style={{ marginRight: 6 }} />
                     <Text style={styles.depositBtnText}>Deposit</Text>
                   </TouchableOpacity>
@@ -449,7 +515,14 @@ export default function Home({ navigation }: any) {
                   <TouchableOpacity
                     style={styles.withdrawBtn}
                     activeOpacity={0.8}
-                    onPress={() => navigation?.navigate?.('Withdraw')}>
+                    onPress={() => {
+                      if (isWithdrawLockActive(withdrawLockedUntil)) {
+                        setWithdrawLockVisible(true);
+                        return;
+                      }
+                      navigation?.navigate?.('Withdraw');
+                    }}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <ArrowUpFromLine size={15} color={colors.text1 || '#FFFFFF'} style={{ marginRight: 6 }} />
                     <Text style={styles.withdrawBtnText}>Withdraw</Text>
                   </TouchableOpacity>
@@ -469,38 +542,41 @@ export default function Home({ navigation }: any) {
                 <TouchableOpacity
                   style={styles.signInBtn}
                   activeOpacity={0.8}
-                  onPress={() => openAuth('login')}>
+                  onPress={() => openAuth('login')}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.signInBtnText}>Sign in</Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity
                   style={styles.registerBtn}
                   activeOpacity={0.8}
-                  onPress={() => openAuth('signup')}>
+                  onPress={() => openAuth('signup')}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.registerBtnText}>Register</Text>
                 </TouchableOpacity>
               </View>
             </View>
 
             {/* Search Bar */}
-            <View style={styles.searchBar}>
+            <TouchableOpacity
+              style={styles.searchBar}
+              activeOpacity={0.8}
+              onPress={() => navigation?.navigate?.('AddInstrument')}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Search size={16} color={colors.text3 || '#71747A'} />
-              <TextInput
-                style={styles.searchInput}
-                placeholder="Search coins, pairs..."
-                placeholderTextColor={colors.text3 || '#71747A'}
-                value={searchQuery}
-                onChangeText={setSearchQuery}
-                autoCapitalize="none"
-                autoCorrect={false}
-              />
-            </View>
+              <Text
+                numberOfLines={1}
+                style={[styles.searchInput, { color: colors.text3 || '#71747A' }]}>
+                Search coins, pairs...
+              </Text>
+            </TouchableOpacity>
 
             {/* Assets CTA Card */}
             <TouchableOpacity
               style={styles.assetCard}
               activeOpacity={0.8}
-              onPress={() => openAuth('login')}>
+              onPress={() => openAuth('login')}
+              hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
               <View style={styles.assetIconWrapper}>
                 <Svg width="26" height="26" viewBox="0 0 24 24" fill={colors.accent || '#3E63DD'}>
                   <Path
@@ -525,7 +601,8 @@ export default function Home({ navigation }: any) {
           <TouchableOpacity
             style={styles.quickActionCard}
             activeOpacity={0.8}
-            onPress={() => navigation?.navigate?.('Trade')}>
+            onPress={() => navigation?.navigate?.('Trade')}
+            hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
             <Image
               source={require('../assets/images/icon_futures.png')}
               style={{ width: 22, height: 22, tintColor: colors.accent || '#3E63DD' }}
@@ -537,7 +614,8 @@ export default function Home({ navigation }: any) {
           <TouchableOpacity
             style={styles.quickActionCard}
             activeOpacity={0.8}
-            onPress={() => navigation?.navigate?.('Trade')}>
+            onPress={() => navigation?.navigate?.('Trade')}
+            hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
             <Image
               source={require('../assets/images/icon_options.png')}
               style={{ width: 22, height: 22, tintColor: colors.accent || '#3E63DD' }}
@@ -549,7 +627,8 @@ export default function Home({ navigation }: any) {
           <TouchableOpacity
             style={styles.quickActionCard}
             activeOpacity={0.8}
-            onPress={() => navigation?.navigate?.('CopyTrading')}>
+            onPress={() => navigation?.navigate?.('CopyTrading')}
+            hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
             <Svg width="22" height="22" viewBox="0 0 24 24" fill={colors.accent || '#3E63DD'}>
               <Path
                 fillRule="evenodd"
@@ -562,7 +641,8 @@ export default function Home({ navigation }: any) {
           <TouchableOpacity
             style={styles.quickActionCard}
             activeOpacity={0.8}
-            onPress={() => navigation?.navigate?.('Portfolio')}>
+            onPress={() => navigation?.navigate?.('Portfolio')}
+            hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
             <Image
               source={require('../assets/images/icon_positions.png')}
               style={{ width: 22, height: 22, tintColor: colors.accent || '#3E63DD' }}
@@ -576,7 +656,8 @@ export default function Home({ navigation }: any) {
         <TouchableOpacity
           style={styles.announcementStrip}
           activeOpacity={0.8}
-          onPress={() => handleSelectSymbol('SUIUSDT')}>
+          onPress={() => handleSelectSymbol('SUIUSDT')}
+          hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
           <View style={styles.announcementIconWrapper}>
             <Svg width="22" height="22" viewBox="0 0 24 24">
               <Path
@@ -646,7 +727,8 @@ export default function Home({ navigation }: any) {
                   onPress={() => {
                     setActiveMarketTab(tab);
                     scrollToMarketTab(tab);
-                  }}>
+                  }}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text
                     style={[
                       styles.marketTabText,
@@ -688,7 +770,8 @@ export default function Home({ navigation }: any) {
                   key={sym}
                   style={[styles.coinRow, isLast && styles.coinRowLast]}
                   activeOpacity={0.7}
-                  onPress={() => handleSelectSymbol(sym)}>
+                  onPress={() => handleSelectSymbol(sym)}
+                  hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
                   {/* Column 1: Pair */}
                   <View style={styles.coinLeftCol}>
                     {renderCoinBadge(base)}
@@ -737,7 +820,8 @@ export default function Home({ navigation }: any) {
           <TouchableOpacity
             style={styles.addInstrumentBtn}
             activeOpacity={0.8}
-            onPress={() => navigation?.navigate?.('AddInstrument')}>
+            onPress={() => navigation?.navigate?.('AddInstrument')}
+            hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
             <Plus size={14} color={colors.text2 || '#A2A6B0'} style={{ marginRight: 6 }} />
             <Text style={styles.addInstrumentText}>Add instrument</Text>
           </TouchableOpacity>
@@ -777,7 +861,7 @@ export default function Home({ navigation }: any) {
 
             <View style={styles.profileBalanceBox}>
               <Text style={styles.profileBalanceLabel}>TOTAL ASSETS</Text>
-              <Text style={styles.profileBalanceVal}>{user.balance}</Text>
+              <Text style={styles.profileBalanceVal}>{displayedTotalBalance}</Text>
             </View>
 
             <View style={styles.profileDivider} />
@@ -788,7 +872,8 @@ export default function Home({ navigation }: any) {
               onPress={() => {
                 logout();
                 setProfileMenuVisible(false);
-              }}>
+              }}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <LogOut size={16} color="#F43F5E" style={{ marginRight: 10 }} />
               <Text style={styles.profileLogoutText}>Log out</Text>
             </TouchableOpacity>
@@ -805,7 +890,8 @@ export default function Home({ navigation }: any) {
           <View style={styles.scannerHeader}>
             <TouchableOpacity
               style={styles.scannerCloseBtn}
-              onPress={() => setScannerVisible(false)}>
+              onPress={() => setScannerVisible(false)}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <X size={22} color="#FFFFFF" />
             </TouchableOpacity>
             <Text style={styles.scannerTitle}>Scan QR Code</Text>
@@ -826,17 +912,25 @@ export default function Home({ navigation }: any) {
           </View>
 
           <View style={styles.scannerFooter}>
-            <TouchableOpacity style={styles.scannerActionBtn}>
+            <TouchableOpacity style={styles.scannerActionBtn} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Flashlight size={20} color="#FFFFFF" />
               <Text style={styles.scannerActionText}>Flashlight</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.scannerActionBtn}>
+            <TouchableOpacity style={styles.scannerActionBtn} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <ImageIcon size={20} color="#FFFFFF" />
               <Text style={styles.scannerActionText}>Gallery</Text>
             </TouchableOpacity>
           </View>
         </SafeAreaView>
       </Modal>
+
+      <WithdrawalLockModal
+        visible={withdrawLockVisible}
+        withdrawLockedUntil={withdrawLockedUntil}
+        onClose={() => setWithdrawLockVisible(false)}
+      />
+
+      <AuthToast message={toastMsg} variant={toastVariant} />
     </SafeAreaView>
   );
 }

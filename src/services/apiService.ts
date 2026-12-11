@@ -61,11 +61,32 @@ export interface KlineItem {
   volume: number;
 }
 
+export interface ContractFilter {
+  filterType: string;
+  maxQty?: string | number;
+  minQty?: string | number;
+  limit?: string | number;
+  notional?: string | number;
+}
+
+export interface ContractTradingRules {
+  pricePrecision: number;
+  quantityPrecision: number;
+  limitMinQty?: number;
+  limitMaxQty?: number;
+  marketMinQty?: number;
+  marketMaxQty?: number;
+  minNotional?: number;
+}
+
 export interface ContractInfo {
   name: string;
   contractName: string;
   slug?: string;
   tags?: string[];
+  filters?: ContractFilter[];
+  baseAsset?: string;
+  quoteAsset?: string;
   makerFee?: number;
   takerFee?: number;
   maxLeverage?: string;
@@ -88,17 +109,64 @@ export const CONTRACT_PRECISION_MAP: Record<string, { pricePrecision: number; qu
   DOGEUSDT: { pricePrecision: 5, quantityPrecision: 0 },
 };
 
+export const CONTRACT_RULES_MAP: Record<string, ContractTradingRules> = {};
+let cachedUsdtInrRate = 95.7;
+
+export function getCachedUsdtInrRate(): number {
+  return cachedUsdtInrRate;
+}
+
+export function getContractTradingRules(symbol?: string): ContractTradingRules {
+  const sym = (symbol || '').trim().toUpperCase();
+  const rules = CONTRACT_RULES_MAP[sym];
+  const fallback = CONTRACT_PRECISION_MAP[sym];
+  return {
+    pricePrecision: rules?.pricePrecision ?? fallback?.pricePrecision ?? 2,
+    quantityPrecision: rules?.quantityPrecision ?? fallback?.quantityPrecision ?? 3,
+    limitMinQty: rules?.limitMinQty,
+    limitMaxQty: rules?.limitMaxQty,
+    marketMinQty: rules?.marketMinQty,
+    marketMaxQty: rules?.marketMaxQty,
+    minNotional: rules?.minNotional,
+  };
+}
+
 export function updateContractPrecisions(contracts: ContractInfo[]) {
   if (!Array.isArray(contracts)) return;
   contracts.forEach((c) => {
     if (c.name) {
-      CONTRACT_PRECISION_MAP[c.name.toUpperCase()] = {
-        pricePrecision: c.pricePrecision !== undefined && c.pricePrecision !== null
+      const sym = c.name.toUpperCase();
+      const pricePrec =
+        c.pricePrecision !== undefined && c.pricePrecision !== null
           ? parseInt(String(c.pricePrecision), 10)
-          : (CONTRACT_PRECISION_MAP[c.name.toUpperCase()]?.pricePrecision ?? 2),
-        quantityPrecision: c.quantityPrecision !== undefined && c.quantityPrecision !== null
+          : (CONTRACT_PRECISION_MAP[sym]?.pricePrecision ?? 2);
+      const qtyPrec =
+        c.quantityPrecision !== undefined && c.quantityPrecision !== null
           ? parseInt(String(c.quantityPrecision), 10)
-          : (CONTRACT_PRECISION_MAP[c.name.toUpperCase()]?.quantityPrecision ?? 3),
+          : (CONTRACT_PRECISION_MAP[sym]?.quantityPrecision ?? 3);
+
+      CONTRACT_PRECISION_MAP[sym] = {
+        pricePrecision: Number.isFinite(pricePrec) ? pricePrec : 2,
+        quantityPrecision: Number.isFinite(qtyPrec) ? qtyPrec : 3,
+      };
+
+      const limitFilter = c.filters?.find((f) => f.filterType === 'LIMIT_QTY_SIZE');
+      const marketFilter = c.filters?.find((f) => f.filterType === 'MARKET_QTY_SIZE');
+      const notionalFilter = c.filters?.find((f) => f.filterType === 'MIN_NOTIONAL');
+
+      const parseOptNum = (v: any): number | undefined => {
+        const n = Number(v);
+        return Number.isFinite(n) && n > 0 ? n : undefined;
+      };
+
+      CONTRACT_RULES_MAP[sym] = {
+        pricePrecision: CONTRACT_PRECISION_MAP[sym].pricePrecision,
+        quantityPrecision: CONTRACT_PRECISION_MAP[sym].quantityPrecision,
+        limitMinQty: parseOptNum(limitFilter?.minQty) ?? CONTRACT_RULES_MAP[sym]?.limitMinQty,
+        limitMaxQty: parseOptNum(limitFilter?.maxQty) ?? CONTRACT_RULES_MAP[sym]?.limitMaxQty,
+        marketMinQty: parseOptNum(marketFilter?.minQty) ?? CONTRACT_RULES_MAP[sym]?.marketMinQty,
+        marketMaxQty: parseOptNum(marketFilter?.maxQty) ?? CONTRACT_RULES_MAP[sym]?.marketMaxQty,
+        minNotional: parseOptNum(notionalFilter?.notional) ?? CONTRACT_RULES_MAP[sym]?.minNotional,
       };
     }
   });
@@ -191,13 +259,12 @@ export async function fetchAvailableSymbols(): Promise<string[]> {
   try {
     // Primary: fetch available symbols from /api/ticker
     const res = await apiClient.get('/api/ticker');
-    // console.log('res------', res);
     const json = res.data;
     if (json && Array.isArray(json.symbols) && json.symbols.length > 0) {
       return json.symbols;
     }
-  } catch (err) {
-    console.warn('Error fetching available symbols from /api/ticker:', err);
+  } catch {
+    // Ignore error
   }
 
   try {
@@ -206,15 +273,19 @@ export async function fetchAvailableSymbols(): Promise<string[]> {
     if (contracts && contracts.length > 0) {
       return contracts.map((c) => c.name);
     }
-  } catch (err) {
-    console.warn('Error fetching symbols from contracts fallback:', err);
+  } catch {
+    // Ignore error
   }
 
   return [];
 }
 
 // 2. Contracts enriched info
-export async function fetchContracts(market?: string, sort?: string): Promise<ContractInfo[]> {
+export async function fetchContracts(
+  market?: string,
+  sort?: string,
+  limit?: string | number,
+): Promise<ContractInfo[]> {
   try {
     const params = new URLSearchParams();
     if (market) params.append('market', market);
@@ -226,28 +297,40 @@ export async function fetchContracts(market?: string, sort?: string): Promise<Co
             sort;
       params.append('sort', sortParam);
     }
+    if (limit !== undefined && limit !== null && String(limit).trim() !== '') {
+      params.append('limit', String(limit).trim());
+    }
     const qs = params.toString();
     const url = qs ? `/v1/exchange/contracts?${qs}` : '/v1/exchange/contracts';
     const res = await apiClient.get(url);
     const json = res.data;
 
-    // Only log topgainers, toplosers, and volume data
-    if (sort === 'topgainers' || sort === 'topgainer' || sort === 'toplosers' || sort === 'toploser' || sort === 'volume') {
-      console.log(`=== [CONTRACTS DATA: ${sort.toUpperCase()}] ===`, {
-        url,
-        count: json?.contracts?.length || 0,
-        contracts: json?.contracts,
-      });
+    if (json && Number.isFinite(Number(json.usdtInrRate)) && Number(json.usdtInrRate) > 0) {
+      cachedUsdtInrRate = Number(json.usdtInrRate);
     }
-
     if (json && Array.isArray(json.contracts)) {
       updateContractPrecisions(json.contracts);
       return json.contracts;
     }
-  } catch (err) {
-    console.warn('Error fetching contracts:', err);
+  } catch {
+    // Ignore error
   }
   return [];
+}
+
+// Fetch ALL INR and ALL USDT contracts together
+export async function fetchAllContractsMarkets(): Promise<ContractInfo[]> {
+  const [inrContracts, usdtContracts] = await Promise.all([
+    fetchContracts('INR', undefined, 'all'),
+    fetchContracts('USDT', undefined, 'all'),
+  ]);
+  const map = new Map<string, ContractInfo>();
+  [...inrContracts, ...usdtContracts].forEach((c) => {
+    if (c?.name) {
+      map.set(c.name.toUpperCase(), c);
+    }
+  });
+  return Array.from(map.values());
 }
 
 // 3. REST helper to fetch orderbook snapshot
@@ -255,7 +338,6 @@ export async function fetchOrderBook(symbol = 'BTCUSDT', depth = 20): Promise<{ 
   try {
     const res = await apiClient.get(`/api/orderbook/${symbol}?depth=${depth}`);
     const json = res.data;
-    console.log(`[ORDERBOOK API raw symbol=${symbol}]:`, json);
     if (json && Array.isArray(json.bids) && Array.isArray(json.asks)) {
       let maxQty = 1;
       let bidTotal = 0;
@@ -288,11 +370,10 @@ export async function fetchOrderBook(symbol = 'BTCUSDT', depth = 20): Promise<{ 
         total: a.total,
       }));
 
-      console.log(`[ORDERBOOK API parsed symbol=${symbol} bids=${bids.length} asks=${asks.length}]:`, { topBid: bids[0], topAsk: asks[0] });
       return { bids, asks };
     }
-  } catch (err) {
-    console.warn('Error fetching orderbook REST:', err);
+  } catch {
+    // Ignore error
   }
   return { bids: [], asks: [] };
 }
@@ -315,8 +396,8 @@ export async function fetchTicker(symbol = 'BTCUSDT'): Promise<TickerData | null
         quoteVolume: d.quoteVolume || '0.00',
       };
     }
-  } catch (err) {
-    console.warn('Error fetching ticker REST:', err);
+  } catch {
+    // Ignore error
   }
   return null;
 }
@@ -339,10 +420,8 @@ export async function fetchFunding(symbol = 'BTCUSDT'): Promise<FundingData | nu
     const res = await apiClient.get(`/api/funding/${symbol}`);
     const json = res.data;
     const snap = json?.snapshot || json;
-    console.log(`[FUNDING API raw symbol=${symbol}]:`, json);
     if (snap) {
       const oi = snap.openInterest != null ? String(snap.openInterest) : undefined;
-      console.log(`[FUNDING API openInterest symbol=${symbol}]:`, oi);
       return {
         symbol: json?.symbol || symbol,
         markPrice: snap.markPrice || '0',
@@ -352,8 +431,8 @@ export async function fetchFunding(symbol = 'BTCUSDT'): Promise<FundingData | nu
         openInterest: oi,
       };
     }
-  } catch (err) {
-    console.warn('Error fetching funding REST:', err);
+  } catch {
+    // Ignore error
   }
   return null;
 }
@@ -363,7 +442,6 @@ export async function fetchRecentTrades(symbol = 'BTCUSDT', limit = 30): Promise
   try {
     const res = await apiClient.get(`/api/trade/${symbol}?type=aggTrade&limit=${limit}`);
     const json = res.data;
-    console.log('[TRADES API RESPONSE raw]:', json);
     if (json && Array.isArray(json.trades)) {
       const parsed = json.trades.map((t: any) => {
         const d = new Date(t.tradeTime || t.time || Date.now());
@@ -376,52 +454,80 @@ export async function fetchRecentTrades(symbol = 'BTCUSDT', limit = 30): Promise
           isBuy: !t.isBuyerMaker,
         };
       });
-      console.log('[TRADES API Parsed trades count]:', parsed.length, parsed);
       return parsed;
     }
-  } catch (err) {
-    console.warn('Error fetching trades REST:', err);
+  } catch {
+    // Ignore error
   }
   return [];
 }
 
-// 8. REST Klines
-export async function fetchKlines(symbol = 'BTCUSDT', interval = '1h', limit = 60): Promise<KlineItem[]> {
+export interface FetchKlinesOptions {
+  startTime?: number;
+  endTime?: number;
+}
+
+const mapKlineEntry = (k: any, scaleFactor = 1): KlineItem => {
+  if (Array.isArray(k)) {
+    return {
+      time: parseInt(k[0], 10),
+      closeTime: parseInt(k[6] || '0', 10),
+      open: parseFloat(k[1]) * scaleFactor,
+      high: parseFloat(k[2]) * scaleFactor,
+      low: parseFloat(k[3]) * scaleFactor,
+      close: parseFloat(k[4]) * scaleFactor,
+      volume: parseFloat(k[5] || '0') / scaleFactor,
+    };
+  }
+  return {
+    time: k.openTime || k.time,
+    closeTime: k.closeTime,
+    open: parseFloat(k.open) * scaleFactor,
+    high: parseFloat(k.high) * scaleFactor,
+    low: parseFloat(k.low) * scaleFactor,
+    close: parseFloat(k.close) * scaleFactor,
+    volume: parseFloat(k.volume || '0') / scaleFactor,
+  };
+};
+
+// 8. REST Klines (SunCrypto API only, with proper startTime & endTime params)
+export async function fetchKlines(
+  symbol = 'BTCUSDT',
+  interval = '1h',
+  limit = 1500,
+  options?: FetchKlinesOptions
+): Promise<KlineItem[]> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (options?.startTime !== undefined) params.set('startTime', String(options.startTime));
+  if (options?.endTime !== undefined) params.set('endTime', String(options.endTime));
+  const qs = params.toString();
+
+  const filterWindow = (items: KlineItem[]) =>
+    items.filter((item) => {
+      if (!item.time) return false;
+      if (options?.endTime !== undefined && item.time > options.endTime) return false;
+      return true;
+    });
+
   try {
-    const res = await apiClient.get(`/api/kline/${symbol}/${interval}?limit=${limit}`);
+    const res = await apiClient.get(`/api/kline/${symbol}/${interval}?${qs}`);
     const json = res.data;
     if (json && Array.isArray(json.klines) && json.klines.length > 0) {
-      return json.klines.map((k: any) => ({
-        time: k.openTime || k.time,
-        closeTime: k.closeTime,
-        open: parseFloat(k.open),
-        high: parseFloat(k.high),
-        low: parseFloat(k.low),
-        close: parseFloat(k.close),
-        volume: parseFloat(k.volume || '0'),
-      }));
+      return filterWindow(json.klines.map((k: any) => mapKlineEntry(k)));
     }
     // Handle lazy aggregator activation on first request
     if (json && json.status === 'activating') {
       await new Promise((resolve) => setTimeout(() => resolve(null), 1000));
-      const retryRes = await apiClient.get(`/api/kline/${symbol}/${interval}?limit=${limit}`);
+      const retryRes = await apiClient.get(`/api/kline/${symbol}/${interval}?${qs}`);
       const retryJson = retryRes.data;
-      console.log('retryJson', retryJson);
       if (retryJson && Array.isArray(retryJson.klines)) {
-        return retryJson.klines.map((k: any) => ({
-          time: k.openTime || k.time,
-          closeTime: k.closeTime,
-          open: parseFloat(k.open),
-          high: parseFloat(k.high),
-          low: parseFloat(k.low),
-          close: parseFloat(k.close),
-          volume: parseFloat(k.volume || '0'),
-        }));
+        return filterWindow(retryJson.klines.map((k: any) => mapKlineEntry(k)));
       }
     }
-  } catch (err) {
-    console.warn('Error fetching klines REST:', err);
+  } catch {
+    // Ignore error
   }
+
   return [];
 }
 
@@ -433,8 +539,8 @@ export async function fetchContractDetails(symbol = 'BTCUSDT'): Promise<any | nu
     if (json && Array.isArray(json.contracts) && json.contracts.length > 0) {
       return json.contracts[0];
     }
-  } catch (err) {
-    console.warn('Error fetching contract details:', err);
+  } catch {
+    // Ignore error
   }
   return null;
 }
@@ -455,7 +561,6 @@ export async function fetchOpenInterest(symbol = 'BTCUSDT'): Promise<{ openInter
   return null;
 }
 
-
 // 10. Dedicated WebSocket Manager for Single Symbol (Trade & Charts screens)
 export class FuturesWebSocket {
   private ws: WebSocket | null = null;
@@ -472,6 +577,7 @@ export class FuturesWebSocket {
   private pingTimer: any = null;
   private appStateSubscription: any = null;
   private retryDelay = 2000;
+  private lastWsLogTime = 0;
 
   constructor(
     symbol = 'BTCUSDT',
@@ -645,7 +751,6 @@ export class FuturesWebSocket {
     // Depth snapshot or update
     if (msg.type === 'depthSnapshot' || msg.type === 'depthUpdate') {
       const data = msg.data || msg;
-      console.log(`[ORDERBOOK WS raw type=${msg.type}]:`, data);
       if (data && data.bids && data.asks) {
         let maxQty = 1;
         let bidTotal = 0;
@@ -678,7 +783,6 @@ export class FuturesWebSocket {
           total: a.total,
         }));
 
-        console.log(`[ORDERBOOK WS parsed bids=${bids.length} asks=${asks.length}]:`, { topBid: bids[0], topAsk: asks[0] });
         this.onOrderBookUpdate?.(bids, asks);
       }
     }
@@ -704,10 +808,8 @@ export class FuturesWebSocket {
     // Funding snapshot or update
     if (msg.type === 'fundingSnapshot' || msg.type === 'fundingUpdate') {
       const f = (msg.data && msg.data.snapshot) || msg.data;
-      console.log(`[FUNDING WS raw type=${msg.type}]:`, msg.data);
       if (f && f.markPrice) {
         const oi = f.openInterest != null ? String(f.openInterest) : undefined;
-        console.log(`[FUNDING WS openInterest type=${msg.type}]:`, oi);
         this.onFundingUpdate?.({
           symbol: f.symbol || this.symbol,
           markPrice: f.markPrice,
@@ -721,7 +823,6 @@ export class FuturesWebSocket {
 
     // Trade snapshot or update
     if ((msg.type === 'tradeUpdate' || msg.type === 'tradeSnapshot') && msg.data) {
-      console.log(`[TRADES WS MESSAGE raw type=${msg.type}]:`, msg.data);
       const tradeList = Array.isArray(msg.data.trades) ? msg.data.trades : Array.isArray(msg.data) ? msg.data : [msg.data];
       const parsedTrades: TradeItem[] = [];
       tradeList.forEach((t: any) => {
@@ -736,11 +837,9 @@ export class FuturesWebSocket {
           isBuy: !t.isBuyerMaker,
         };
         parsedTrades.push(item);
-        console.log('[TRADES WS Single Trade item]:', item);
         this.onTradeUpdate?.(item);
       });
       if (parsedTrades.length > 0 && this.onTradesUpdate) {
-        console.log('[TRADES WS Batch Trades count]:', parsedTrades.length, parsedTrades);
         this.onTradesUpdate(parsedTrades);
       }
     }
@@ -784,15 +883,22 @@ export class MultiTickerWebSocket {
   private ws: WebSocket | null = null;
   private symbols: string[] = [];
   private onTickerUpdate: (ticker: TickerData) => void;
+  private onFundingUpdate?: (funding: FundingData) => void;
   private isDestroyed = false;
   private reconnectTimer: any = null;
   private pingTimer: any = null;
   private appStateSubscription: any = null;
   private retryDelay = 2000;
+  private lastWsLogTime = 0;
 
-  constructor(symbols: string[], onTickerUpdate: (ticker: TickerData) => void) {
+  constructor(
+    symbols: string[],
+    onTickerUpdate: (ticker: TickerData) => void,
+    onFundingUpdate?: (funding: FundingData) => void,
+  ) {
     this.symbols = symbols;
     this.onTickerUpdate = onTickerUpdate;
+    this.onFundingUpdate = onFundingUpdate;
 
     // Auto-reconnect when user brings app back from background / unlocks screen
     this.appStateSubscription = AppState.addEventListener('change', (nextAppState: AppStateStatus) => {
@@ -820,19 +926,8 @@ export class MultiTickerWebSocket {
         }
         this.retryDelay = 2000; // Reset retry backoff on successful connect
 
-        // Subscribe each symbol to ticker channel (respecting rate limits)
-        this.symbols.forEach((symbol, index) => {
-          setTimeout(() => {
-            if (this.ws && this.ws.readyState === WebSocket.OPEN && !this.isDestroyed) {
-              this.ws.send(JSON.stringify({
-                type: 'subscribe',
-                channel: 'ticker',
-                symbol,
-                params: { type: 'ticker' },
-              }));
-            }
-          }, index * 60);
-        });
+        // Subscribe each symbol to ticker (and funding if requested)
+        this.subscribeAllSymbols();
 
         // Heartbeat keep-alive every 25 seconds
         this.startHeartbeat();
@@ -844,7 +939,7 @@ export class MultiTickerWebSocket {
           if (msg.type === 'tickerSnapshot' || msg.type === 'tickerUpdate') {
             const d = (msg.data && msg.data.data) || msg.data;
             if (d && d.lastPrice) {
-              this.onTickerUpdate({
+              const tickerItem = {
                 symbol: d.symbol || msg.symbol,
                 lastPrice: d.lastPrice,
                 priceChange: d.priceChange || '0.00',
@@ -853,6 +948,27 @@ export class MultiTickerWebSocket {
                 lowPrice: d.lowPrice || '0.00',
                 volume: d.volume || '0.00',
                 quoteVolume: d.quoteVolume || '0.00',
+              };
+              const now = Date.now();
+              if (msg.type === 'tickerSnapshot' || now - this.lastWsLogTime > 5000) {
+                this.lastWsLogTime = now;
+              }
+              this.onTickerUpdate(tickerItem);
+            }
+          } else if (
+            (msg.type === 'fundingSnapshot' || msg.type === 'fundingUpdate') &&
+            this.onFundingUpdate
+          ) {
+            const f = (msg.data && msg.data.snapshot) || msg.data;
+            if (f && f.markPrice) {
+              const oi = f.openInterest != null ? String(f.openInterest) : undefined;
+              this.onFundingUpdate({
+                symbol: String(f.symbol || msg.symbol || '').toUpperCase(),
+                markPrice: String(f.markPrice),
+                indexPrice: String(f.indexPrice || '0'),
+                fundingRate: String(f.fundingRate || '0.0001'),
+                nextFundingTime: f.nextFundingTime || Date.now() + 8 * 3600 * 1000,
+                openInterest: oi,
               });
             }
           }
@@ -926,22 +1042,33 @@ export class MultiTickerWebSocket {
     this.connect();
   }
 
-  public updateSymbols(newSymbols: string[]) {
-    this.symbols = newSymbols;
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.symbols.forEach((symbol, index) => {
-        setTimeout(() => {
-          if (this.ws && this.ws.readyState === WebSocket.OPEN && !this.isDestroyed) {
+  private subscribeAllSymbols() {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || this.isDestroyed) return;
+    this.symbols.forEach((symbol, index) => {
+      setTimeout(() => {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN && !this.isDestroyed) {
+          this.ws.send(JSON.stringify({
+            type: 'subscribe',
+            channel: 'ticker',
+            symbol,
+            params: { type: 'ticker' },
+          }));
+          if (this.onFundingUpdate) {
             this.ws.send(JSON.stringify({
               type: 'subscribe',
-              channel: 'ticker',
+              channel: 'funding',
               symbol,
-              params: { type: 'ticker' },
+              params: { type: 'funding' },
             }));
           }
-        }, index * 60);
-      });
-    }
+        }
+      }, index * 60);
+    });
+  }
+
+  public updateSymbols(newSymbols: string[]) {
+    this.symbols = newSymbols;
+    this.subscribeAllSymbols();
   }
 
   public destroy() {

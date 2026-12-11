@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -7,13 +7,22 @@ import {
   TouchableOpacity,
   TextInput,
   Modal,
-  ToastAndroid,
-  Platform,
-  Alert,
   Dimensions,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useIsFocused } from '@react-navigation/native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../theme/ThemeContext';
+import { useAuth } from '../context/AuthContext';
+import WithdrawalLockModal from '../components/WithdrawalLockModal';
+import AuthToast, { ToastVariant } from '../components/AuthToast';
+import ApiResponseHandler from '../components/ApiResponseHandler';
+import {
+  AUTH_STORAGE_KEYS,
+  formatFuturesWalletAmount,
+  isWithdrawLockActive,
+  parseGatewayError,
+} from '../services/authApiService';
 import {
   ArrowLeft,
   Eye,
@@ -158,15 +167,39 @@ const INITIAL_UPIS = [
 
 export default function Wallet({ navigation }: any) {
   const { colors, isDark } = useTheme();
+  const isFocused = useIsFocused();
+  const {
+    isLoggedIn,
+    token,
+    logout,
+    withdrawLockedUntil,
+    futuresWallets,
+    futuresWalletLoading,
+    ensureFuturesAccount,
+    fetchFuturesWallet,
+  } = useAuth();
   const insets = useSafeAreaInsets();
 
   const [activeTab, setActiveTab] = useState<TabType>('overview');
   const [showBalance, setShowBalance] = useState<boolean>(true);
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('All');
+  const [withdrawLockVisible, setWithdrawLockVisible] = useState(false);
+
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toastVariant, setToastVariant] = useState<ToastVariant>('error');
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Balances
   const [futuresBalance, setFuturesBalance] = useState<number>(3216000);
   const [rewardsBalance, setRewardsBalance] = useState<number>(1250);
+
+  const inrFuturesWallet = futuresWallets.INR;
+  const displayedInrFuturesBalance =
+    isLoggedIn && inrFuturesWallet
+      ? inrFuturesWallet.inrBalance ?? inrFuturesWallet.walletBalance
+      : isLoggedIn
+        ? 0
+        : futuresBalance;
 
   // Bank & UPI state
   const [banks, setBanks] = useState<BankAccount[]>(INITIAL_BANKS);
@@ -179,7 +212,7 @@ export default function Wallet({ navigation }: any) {
   const [transferFrom, setTransferFrom] = useState<'futures' | 'rewards'>('rewards');
   const [transferAmount, setTransferAmount] = useState('');
 
-  const totalBalance = futuresBalance + rewardsBalance;
+  const totalBalance = displayedInrFuturesBalance + rewardsBalance;
 
   // Theming colors directly matching Moon Exchange spec (Light.pdf & Dark.pdf)
   const pageBg = isDark ? '#0D0E10' : '#FFFFFF';
@@ -213,13 +246,97 @@ export default function Wallet({ navigation }: any) {
     return () => clearTimeout(timer);
   }, [historyFilter]);
 
-  const showToast = (msg: string) => {
-    if (Platform.OS === 'android') {
-      ToastAndroid.show(msg, ToastAndroid.SHORT);
-    } else {
-      Alert.alert('', msg);
+  const showToast = useCallback((msg: string, variant: ToastVariant = 'error') => {
+    setToastMessage(msg);
+    setToastVariant(variant);
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
     }
-  };
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 3500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleFuturesWalletError = useCallback(
+    async (error: any) => {
+      const parsed = parseGatewayError(error);
+      if (parsed.isAuthExpired || parsed.httpStatus === 401) {
+        const expiredMsg = parsed.message || 'Session expired, please login again';
+        showToast(expiredMsg, 'error');
+        await logout();
+        navigation?.reset?.({
+          index: 1,
+          routes: [
+            { name: 'Welcome' },
+            {
+              name: 'Login',
+              params: {
+                initialMessage: expiredMsg,
+                initialMessageVariant: 'error',
+              },
+            },
+          ],
+        });
+        return;
+      }
+
+      ApiResponseHandler({
+        error,
+        navigation,
+        onAuthExpired: logout,
+        showToast: (msg) => showToast(msg, 'error'),
+      });
+    },
+    [logout, navigation, showToast],
+  );
+
+  const lastWalletSyncAtRef = useRef<number>(0);
+
+  const syncWalletFutures = useCallback(
+    async (force = false) => {
+      if (!isLoggedIn) return null;
+      const activeToken =
+        token || (await AsyncStorage.getItem(AUTH_STORAGE_KEYS.TOKEN).catch(() => null));
+      if (!activeToken) return null;
+
+      const now = Date.now();
+      if (!force && now - lastWalletSyncAtRef.current < 1500) {
+        return null;
+      }
+      lastWalletSyncAtRef.current = now;
+
+      try {
+        const accRes = await ensureFuturesAccount({
+          force: true,
+          tokenOverride: activeToken,
+        });
+        if (accRes?.ready) {
+          return await fetchFuturesWallet({
+            marginAsset: 'INR',
+            tokenOverride: activeToken,
+          });
+        }
+        return null;
+      } catch (error: any) {
+        await handleFuturesWalletError(error);
+        return null;
+      }
+    },
+    [isLoggedIn, token, ensureFuturesAccount, fetchFuturesWallet, handleFuturesWalletError],
+  );
+
+  useEffect(() => {
+    if (!isFocused || !isLoggedIn) {
+      return;
+    }
+    syncWalletFutures(false);
+  }, [isFocused, isLoggedIn, token, syncWalletFutures]);
 
   const handleMoveRewards = () => {
     if (rewardsBalance <= 0) {
@@ -229,7 +346,7 @@ export default function Wallet({ navigation }: any) {
     const moved = rewardsBalance;
     setFuturesBalance(prev => prev + moved);
     setRewardsBalance(0);
-    showToast(`₹${moved.toLocaleString('en-IN')} moved to your futures account`);
+    showToast(`₹${moved.toLocaleString('en-IN')} moved to your futures account`, 'success');
   };
 
   const handleTransferSubmit = () => {
@@ -245,7 +362,7 @@ export default function Wallet({ navigation }: any) {
       }
       setRewardsBalance(prev => prev - amt);
       setFuturesBalance(prev => prev + amt);
-      showToast(`₹${amt.toLocaleString('en-IN')} transferred to Futures`);
+      showToast(`₹${amt.toLocaleString('en-IN')} transferred to Futures`, 'success');
     } else {
       if (amt > futuresBalance) {
         showToast('Insufficient futures balance');
@@ -348,7 +465,7 @@ export default function Wallet({ navigation }: any) {
           ]}
           onPress={() => navigation?.goBack?.()}
           activeOpacity={0.7}
-          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}>
+          hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
           <ArrowLeft size={18} color={text1Col} />
         </TouchableOpacity>
         <Text style={[styles.headerTitle, { color: text1Col }]}>Wallet</Text>
@@ -366,7 +483,8 @@ export default function Wallet({ navigation }: any) {
             },
           ]}
           onPress={() => setActiveTab('overview')}
-          activeOpacity={0.8}>
+          activeOpacity={0.8}
+          hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
           <WalletIcon
             size={15}
             color={activeTab === 'overview' ? text1Col : text2Col}
@@ -392,7 +510,8 @@ export default function Wallet({ navigation }: any) {
             },
           ]}
           onPress={() => setActiveTab('history')}
-          activeOpacity={0.8}>
+          activeOpacity={0.8}
+          hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
           <Clock
             size={15}
             color={activeTab === 'history' ? text1Col : text2Col}
@@ -418,7 +537,8 @@ export default function Wallet({ navigation }: any) {
             },
           ]}
           onPress={() => setActiveTab('bank')}
-          activeOpacity={0.8}>
+          activeOpacity={0.8}
+          hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
           <Landmark
             size={15}
             color={activeTab === 'bank' ? text1Col : text2Col}
@@ -451,7 +571,7 @@ export default function Wallet({ navigation }: any) {
                 <TouchableOpacity
                   onPress={() => setShowBalance(!showBalance)}
                   style={styles.eyeBtn}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   {showBalance ? (
                     <Eye size={14} color={text3Col} />
                   ) : (
@@ -461,11 +581,13 @@ export default function Wallet({ navigation }: any) {
               </View>
 
               <Text style={[styles.balanceAmount, { color: text1Col }]}>
-                {showBalance ? `₹${totalBalance.toLocaleString('en-IN')}.00` : '••••••••'}
+                {showBalance
+                  ? `₹${totalBalance.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                  : '••••••••'}
               </Text>
 
               <Text style={[styles.balanceSubtext, { color: text2Col }]}>
-                Futures account ₹{futuresBalance.toLocaleString('en-IN')} + Rewards wallet ₹{rewardsBalance.toLocaleString('en-IN')}
+                Futures account {formatFuturesWalletAmount(displayedInrFuturesBalance, 'INR')} + Rewards wallet ₹{rewardsBalance.toLocaleString('en-IN')}
               </Text>
             </View>
 
@@ -474,7 +596,8 @@ export default function Wallet({ navigation }: any) {
               <TouchableOpacity
                 style={[styles.primaryActionBtn, { backgroundColor: colors.accent || '#3E63DD' }]}
                 activeOpacity={0.8}
-                onPress={() => navigation?.navigate?.('Deposit')}>
+                onPress={() => navigation?.navigate?.('Deposit')}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <ArrowDownToLine size={15} color="#FFFFFF" style={{ marginRight: 6 }} />
                 <Text style={styles.primaryActionBtnText}>Deposit</Text>
               </TouchableOpacity>
@@ -487,7 +610,14 @@ export default function Wallet({ navigation }: any) {
                   },
                 ]}
                 activeOpacity={0.8}
-                onPress={() => navigation?.navigate?.('Withdraw')}>
+                onPress={() => {
+                  if (isWithdrawLockActive(withdrawLockedUntil)) {
+                    setWithdrawLockVisible(true);
+                    return;
+                  }
+                  navigation?.navigate?.('Withdraw');
+                }}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <ArrowUpFromLine size={15} color={text1Col} style={{ marginRight: 6 }} />
                 <Text style={[styles.secondaryActionBtnText, { color: text1Col }]}>Withdraw</Text>
               </TouchableOpacity>
@@ -500,7 +630,8 @@ export default function Wallet({ navigation }: any) {
                   },
                 ]}
                 activeOpacity={0.8}
-                onPress={() => setTransferVisible(true)}>
+                onPress={() => setTransferVisible(true)}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <ArrowLeftRight size={15} color={text1Col} style={{ marginRight: 6 }} />
                 <Text style={[styles.secondaryActionBtnText, { color: text1Col }]}>Transfer</Text>
               </TouchableOpacity>
@@ -516,8 +647,18 @@ export default function Wallet({ navigation }: any) {
                     borderColor: borderCol,
                   },
                 ]}>
-                <Text style={[styles.metricLabel, { color: text3Col }]}>AVAILABLE TO TRADE</Text>
-                <Text style={[styles.metricValue, { color: text1Col }]}>₹31,40,250</Text>
+                <Text style={[styles.metricLabel, { color: text3Col }]}>AVAILABLE TO TRADE (INR)</Text>
+                <Text style={[styles.metricValue, { color: text1Col }]}>
+                  {!showBalance
+                    ? '••••••'
+                    : isLoggedIn && inrFuturesWallet
+                      ? formatFuturesWalletAmount(inrFuturesWallet.availableBalance, 'INR')
+                      : isLoggedIn && futuresWalletLoading
+                        ? 'Loading...'
+                        : isLoggedIn
+                          ? '₹0.00'
+                          : '₹31,40,250'}
+                </Text>
               </View>
 
               <View
@@ -528,8 +669,18 @@ export default function Wallet({ navigation }: any) {
                     borderColor: borderCol,
                   },
                 ]}>
-                <Text style={[styles.metricLabel, { color: text3Col }]}>IN OPEN POSITIONS</Text>
-                <Text style={[styles.metricValue, { color: text1Col }]}>₹75,750</Text>
+                <Text style={[styles.metricLabel, { color: text3Col }]}>IN OPEN POSITIONS (INR)</Text>
+                <Text style={[styles.metricValue, { color: text1Col }]}>
+                  {!showBalance
+                    ? '••••••'
+                    : isLoggedIn && inrFuturesWallet
+                      ? formatFuturesWalletAmount(inrFuturesWallet.lockedBalance, 'INR')
+                      : isLoggedIn && futuresWalletLoading
+                        ? 'Loading...'
+                        : isLoggedIn
+                          ? '₹0.00'
+                          : '₹75,750'}
+                </Text>
               </View>
 
               <View
@@ -541,8 +692,18 @@ export default function Wallet({ navigation }: any) {
                     borderColor: borderCol,
                   },
                 ]}>
-                <Text style={[styles.metricLabel, { color: text3Col }]}>WITHDRAWABLE NOW</Text>
-                <Text style={[styles.metricValue, { color: text1Col }]}>₹31,40,250</Text>
+                <Text style={[styles.metricLabel, { color: text3Col }]}>WITHDRAWABLE NOW (INR)</Text>
+                <Text style={[styles.metricValue, { color: text1Col }]}>
+                  {!showBalance
+                    ? '••••••'
+                    : isLoggedIn && inrFuturesWallet
+                      ? formatFuturesWalletAmount(inrFuturesWallet.withdrawableBalance, 'INR')
+                      : isLoggedIn && futuresWalletLoading
+                        ? 'Loading...'
+                        : isLoggedIn
+                          ? '₹0.00'
+                          : '₹31,40,250'}
+                </Text>
               </View>
             </View>
 
@@ -564,14 +725,27 @@ export default function Wallet({ navigation }: any) {
                       backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(22,23,27,0.06)',
                     },
                   ]}>
-                  <Text style={[styles.tagBadgeText, { color: text2Col }]}>CROSS</Text>
+                  <Text style={[styles.tagBadgeText, { color: text2Col }]}>INR · CROSS</Text>
                 </View>
               </View>
               <Text style={[styles.accountCardAmount, { color: text1Col }]}>
-                ₹{futuresBalance.toLocaleString('en-IN')}
+                {!showBalance
+                  ? '••••••'
+                  : isLoggedIn && inrFuturesWallet
+                    ? formatFuturesWalletAmount(
+                        inrFuturesWallet.inrBalance ?? inrFuturesWallet.walletBalance,
+                        'INR',
+                      )
+                    : isLoggedIn && futuresWalletLoading
+                      ? 'Loading...'
+                      : isLoggedIn
+                        ? '₹0.00'
+                        : `₹${futuresBalance.toLocaleString('en-IN')}`}
               </Text>
               <Text style={[styles.accountCardSub, { color: text3Col }]}>
-                INR margin for futures and options. #MX-391790
+                {isLoggedIn && inrFuturesWallet
+                  ? `INR futures wallet · Avail ${formatFuturesWalletAmount(inrFuturesWallet.availableBalance, 'INR')}`
+                  : 'INR margin for futures and options.'}
               </Text>
             </View>
 
@@ -600,7 +774,8 @@ export default function Wallet({ navigation }: any) {
                   },
                 ]}
                 activeOpacity={0.8}
-                onPress={handleMoveRewards}>
+                onPress={handleMoveRewards}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={[styles.moveBtnText, { color: text1Col }]}>Move to futures account</Text>
               </TouchableOpacity>
             </View>
@@ -619,7 +794,8 @@ export default function Wallet({ navigation }: any) {
                 <TouchableOpacity
                   style={styles.seeAllRow}
                   activeOpacity={0.7}
-                  onPress={() => setActiveTab('history')}>
+                  onPress={() => setActiveTab('history')}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={[styles.seeAllText, { color: text2Col }]}>See all</Text>
                   <ChevronRight size={14} color={text2Col} />
                 </TouchableOpacity>
@@ -715,7 +891,8 @@ export default function Wallet({ navigation }: any) {
               <TouchableOpacity
                 style={[styles.primaryActionBtn, { backgroundColor: colors.accent || '#3E63DD', marginTop: 10 }]}
                 activeOpacity={0.8}
-                onPress={() => navigation?.navigate?.('Verification')}>
+                onPress={() => navigation?.navigate?.('Verification')}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.primaryActionBtnText}>Verify now · 2 min</Text>
               </TouchableOpacity>
               
@@ -767,7 +944,8 @@ export default function Wallet({ navigation }: any) {
                   },
                 ]}
                 activeOpacity={0.8}
-                onPress={() => navigation?.navigate?.('TaxReport')}>
+                onPress={() => navigation?.navigate?.('TaxReport')}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Download size={14} color={text1Col} style={{ marginRight: 6 }} />
                 <Text style={[styles.moveBtnText, { color: text1Col }]}>Tax report FY 26-27</Text>
               </TouchableOpacity>
@@ -794,7 +972,8 @@ export default function Wallet({ navigation }: any) {
                   },
                 ]}
                 activeOpacity={0.8}
-                onPress={() => showToast('Statement download started')}>
+                onPress={() => showToast('Statement download started')}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Download size={15} color={text1Col} style={{ marginRight: 8 }} />
                 <Text style={[styles.downloadStatementBtnText, { color: text1Col }]}>
                   Download statement
@@ -836,7 +1015,8 @@ export default function Wallet({ navigation }: any) {
                       setHistoryFilter(f);
                       scrollToHistoryFilter(f);
                     }}
-                    activeOpacity={0.7}>
+                    activeOpacity={0.7}
+                    hitSlop={{ top: 12, bottom: 12, left: 3, right: 3 }}>
                     <Text
                       style={[
                         styles.filterPillText,
@@ -1012,7 +1192,8 @@ export default function Wallet({ navigation }: any) {
                           },
                         ]}
                         activeOpacity={0.7}
-                        onPress={() => handleMakePrimary(bank.id)}>
+                        onPress={() => handleMakePrimary(bank.id)}
+                        hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={[styles.makePrimaryBtnText, { color: text1Col }]}>
                           Make primary
                         </Text>
@@ -1165,7 +1346,8 @@ export default function Wallet({ navigation }: any) {
               <TouchableOpacity
                 style={[styles.primaryActionBtn, { backgroundColor: colors.accent || '#3E63DD', marginTop: 14 }]}
                 activeOpacity={0.8}
-                onPress={handleAddBank}>
+                onPress={handleAddBank}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.primaryActionBtnText}>Verify and add</Text>
               </TouchableOpacity>
             </View>
@@ -1192,7 +1374,8 @@ export default function Wallet({ navigation }: any) {
               <Text style={[styles.modalTitle, { color: text1Col }]}>Transfer funds</Text>
               <TouchableOpacity
                 style={styles.modalCloseBtn}
-                onPress={() => setTransferVisible(false)}>
+                onPress={() => setTransferVisible(false)}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <X size={18} color={text2Col} />
               </TouchableOpacity>
             </View>
@@ -1206,7 +1389,8 @@ export default function Wallet({ navigation }: any) {
                     ? { backgroundColor: colors.accent, borderColor: colors.accent }
                     : { backgroundColor: isDark ? '#1C1D21' : '#F1F1F2', borderColor: 'transparent' },
                 ]}
-                onPress={() => setTransferFrom('rewards')}>
+                onPress={() => setTransferFrom('rewards')}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text
                   style={[
                     styles.transferPillText,
@@ -1223,7 +1407,8 @@ export default function Wallet({ navigation }: any) {
                     ? { backgroundColor: colors.accent, borderColor: colors.accent }
                     : { backgroundColor: isDark ? '#1C1D21' : '#F1F1F2', borderColor: 'transparent' },
                 ]}
-                onPress={() => setTransferFrom('futures')}>
+                onPress={() => setTransferFrom('futures')}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text
                   style={[
                     styles.transferPillText,
@@ -1273,7 +1458,8 @@ export default function Wallet({ navigation }: any) {
                   onPress={() => {
                     const max = transferFrom === 'rewards' ? rewardsBalance : futuresBalance;
                     setTransferAmount(max.toString());
-                  }}>
+                  }}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={[styles.maxBtnText, { color: text1Col }]}>Max</Text>
                 </TouchableOpacity>
               </View>
@@ -1282,12 +1468,22 @@ export default function Wallet({ navigation }: any) {
             <TouchableOpacity
               style={[styles.primaryActionBtn, { backgroundColor: colors.accent || '#3E63DD', marginTop: 14 }]}
               activeOpacity={0.8}
-              onPress={handleTransferSubmit}>
+              onPress={handleTransferSubmit}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.primaryActionBtnText}>Confirm transfer</Text>
             </TouchableOpacity>
           </View>
+          <AuthToast message={toastMessage} variant={toastVariant} />
         </View>
       </Modal>
+
+      <WithdrawalLockModal
+        visible={withdrawLockVisible}
+        withdrawLockedUntil={withdrawLockedUntil}
+        onClose={() => setWithdrawLockVisible(false)}
+      />
+
+      <AuthToast message={toastMessage} variant={toastVariant} />
     </SafeAreaView>
   );
 }
@@ -1470,6 +1666,22 @@ const styles = StyleSheet.create({
   tagBadgeText: {
     fontSize: 10.5,
     fontWeight: '600',
+  },
+  walletAssetSwitch: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 6,
+    padding: 2,
+    gap: 2,
+  },
+  walletAssetPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  walletAssetPillText: {
+    fontSize: 10,
+    fontWeight: '700',
   },
   accountCardAmount: {
     fontSize: 22,

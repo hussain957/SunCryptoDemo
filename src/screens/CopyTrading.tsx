@@ -305,7 +305,8 @@ export default function CopyTrading({ navigation }: any) {
                 key={tab}
                 style={[styles.tabButton, isActive && styles.tabButtonActive]}
                 activeOpacity={0.7}
-                onPress={() => setActiveTab(tab)}>
+                onPress={() => setActiveTab(tab)}
+                hitSlop={{ top: 12, bottom: 12, left: 3, right: 3 }}>
                 <Text style={[styles.tabButtonText, isActive && styles.tabButtonTextActive]}>
                   {tab}
                 </Text>
@@ -331,7 +332,8 @@ export default function CopyTrading({ navigation }: any) {
                   <TouchableOpacity
                     key={filter}
                     style={[styles.filterPill, isSelected && styles.filterPillActive]}
-                    onPress={() => setStrategyFilter(filter)}>
+                    onPress={() => setStrategyFilter(filter)}
+                    hitSlop={{ top: 12, bottom: 12, left: 3, right: 3 }}>
                     <Text style={[styles.filterPillText, isSelected && styles.filterPillTextActive]}>
                       {filter}
                     </Text>
@@ -438,14 +440,16 @@ export default function CopyTrading({ navigation }: any) {
                     <TouchableOpacity
                       style={styles.copyButton}
                       activeOpacity={0.8}
-                      onPress={() => setCopyModalItem(item)}>
+                      onPress={() => setCopyModalItem(item)}
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       <Text style={styles.copyButtonText}>Copy</Text>
                     </TouchableOpacity>
 
                     <TouchableOpacity
                       style={styles.simulateButton}
                       activeOpacity={0.8}
-                      onPress={() => setCopyModalItem(item)}>
+                      onPress={() => setCopyModalItem(item)}
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       <Text style={styles.simulateButtonText}>Simulate</Text>
                     </TouchableOpacity>
                   </View>
@@ -471,7 +475,8 @@ export default function CopyTrading({ navigation }: any) {
                   <TouchableOpacity
                     key={per}
                     style={[styles.periodPill, isSel && styles.periodPillActive]}
-                    onPress={() => setLbPeriod(per)}>
+                    onPress={() => setLbPeriod(per)}
+                    hitSlop={{ top: 12, bottom: 12, left: 3, right: 3 }}>
                     <Text style={[styles.periodPillText, isSel && styles.periodPillTextActive]}>
                       {per}
                     </Text>
@@ -489,7 +494,8 @@ export default function CopyTrading({ navigation }: any) {
                   <TouchableOpacity
                     key={rk}
                     style={[styles.rankByPill, isSel && styles.rankByPillActive]}
-                    onPress={() => setLbRankBy(rk)}>
+                    onPress={() => setLbRankBy(rk)}
+                    hitSlop={{ top: 12, bottom: 12, left: 3, right: 3 }}>
                     <Text style={[styles.rankByPillText, isSel && styles.rankByPillTextActive]}>
                       {rk}
                     </Text>
@@ -593,14 +599,16 @@ export default function CopyTrading({ navigation }: any) {
                       <TouchableOpacity
                         style={styles.copyButton}
                         activeOpacity={0.8}
-                        onPress={() => setCopyModalItem(item)}>
+                        onPress={() => setCopyModalItem(item)}
+                        hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={styles.copyButtonText}>Copy</Text>
                       </TouchableOpacity>
 
                       <TouchableOpacity
                         style={styles.profileButton}
                         activeOpacity={0.8}
-                        onPress={() => setCopyModalItem(item)}>
+                        onPress={() => setCopyModalItem(item)}
+                        hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={styles.profileButtonText}>Profile</Text>
                       </TouchableOpacity>
                     </View>
@@ -665,14 +673,16 @@ export default function CopyTrading({ navigation }: any) {
                     <TouchableOpacity
                       style={styles.copyButtonSmall}
                       activeOpacity={0.8}
-                      onPress={() => setCopyModalItem(item)}>
+                      onPress={() => setCopyModalItem(item)}
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       <Text style={styles.copyButtonText}>Copy</Text>
                     </TouchableOpacity>
 
                     <TouchableOpacity
                       style={styles.profileButtonSmall}
                       activeOpacity={0.8}
-                      onPress={() => setCopyModalItem(item)}>
+                      onPress={() => setCopyModalItem(item)}
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       <Text style={styles.profileButtonText}>Profile</Text>
                     </TouchableOpacity>
                   </View>
@@ -691,10 +701,10 @@ export default function CopyTrading({ navigation }: any) {
             </Text>
 
             <View style={styles.followingActionsRow}>
-              <TouchableOpacity style={styles.pauseAllBtn}>
+              <TouchableOpacity style={styles.pauseAllBtn} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.pauseAllBtnText}>Pause all</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.findTradersBtn} onPress={() => setActiveTab('Strategies')}>
+              <TouchableOpacity style={styles.findTradersBtn} onPress={() => setActiveTab('Strategies')} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Search size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
                 <Text style={styles.findTradersBtnText}>Find traders</Text>
               </TouchableOpacity>
@@ -774,7 +784,7 @@ export default function CopyTrading({ navigation }: any) {
                       <Text style={styles.statLabel}>Leverage</Text>
                       <Text style={styles.statVal}>{item.lev}</Text>
                     </View>
-                    <TouchableOpacity style={styles.manageBtn}>
+                    <TouchableOpacity style={styles.manageBtn} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       <Text style={styles.manageBtnText}>{item.status === 'Paused' ? 'Resume' : 'Manage'}</Text>
                     </TouchableOpacity>
                   </View>
@@ -795,7 +805,8 @@ export default function CopyTrading({ navigation }: any) {
                   <TouchableOpacity
                     key={seg}
                     style={[styles.portTogglePill, isSel && styles.portTogglePillActive]}
-                    onPress={() => setPortStatus(seg.startsWith('Active') ? 'Active' : 'Closed')}>
+                    onPress={() => setPortStatus(seg.startsWith('Active') ? 'Active' : 'Closed')}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={[styles.portToggleText, isSel && styles.portToggleTextActive]}>
                       {seg}
                     </Text>
@@ -819,7 +830,8 @@ export default function CopyTrading({ navigation }: any) {
                       <TouchableOpacity
                         key={tf}
                         style={[styles.tfPill, isSel && styles.tfPillActive]}
-                        onPress={() => setPortTimeframe(tf)}>
+                        onPress={() => setPortTimeframe(tf)}
+                        hitSlop={{ top: 12, bottom: 12, left: 3, right: 3 }}>
                         <Text style={[styles.tfPillText, isSel && styles.tfPillTextActive]}>
                           {tf}
                         </Text>
@@ -912,7 +924,7 @@ export default function CopyTrading({ navigation }: any) {
                         <Text style={styles.statLabel}>PnL</Text>
                         <Text style={[styles.statVal, { color: '#00BD84' }]}>{item.pnl} ({item.pp})</Text>
                       </View>
-                      <TouchableOpacity style={styles.manageBtn}>
+                      <TouchableOpacity style={styles.manageBtn} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={styles.manageBtnText}>{item.status === 'Paused' ? 'Resume' : 'Manage'}</Text>
                       </TouchableOpacity>
                     </View>
@@ -941,7 +953,7 @@ export default function CopyTrading({ navigation }: any) {
                     </View>
                     <View style={[styles.followedStatsRow, { justifyContent: 'space-between' }]}>
                       <Text style={styles.summarySub}>{item.meta}</Text>
-                      <TouchableOpacity style={styles.manageBtn}>
+                      <TouchableOpacity style={styles.manageBtn} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={styles.manageBtnText}>Copy again</Text>
                       </TouchableOpacity>
                     </View>
@@ -960,7 +972,7 @@ export default function CopyTrading({ navigation }: any) {
               Publish a strategy and earn fees on investor profits.
             </Text>
 
-            <TouchableOpacity style={styles.createStrategyBtn} activeOpacity={0.8}>
+            <TouchableOpacity style={styles.createStrategyBtn} activeOpacity={0.8} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Plus size={16} color="#FFFFFF" style={{ marginRight: 6 }} />
               <Text style={styles.createStrategyBtnText}>Create strategy</Text>
             </TouchableOpacity>
@@ -999,7 +1011,7 @@ export default function CopyTrading({ navigation }: any) {
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Copy {copyModalItem?.name}</Text>
-              <TouchableOpacity onPress={() => setCopyModalItem(null)}>
+              <TouchableOpacity onPress={() => setCopyModalItem(null)} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <X size={20} color={colors.text2 || '#A2A6B0'} />
               </TouchableOpacity>
             </View>
@@ -1039,7 +1051,8 @@ export default function CopyTrading({ navigation }: any) {
             <TouchableOpacity
               style={styles.confirmCopyBtn}
               activeOpacity={0.8}
-              onPress={() => setCopyModalItem(null)}>
+              onPress={() => setCopyModalItem(null)}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.confirmCopyBtnText}>Start Copying</Text>
             </TouchableOpacity>
           </View>

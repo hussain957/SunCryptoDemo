@@ -100,13 +100,13 @@ export default function TradingLimits({ navigation }: any) {
 
           {/* Ticks */}
           <View style={styles.ticksRow}>
-            <TouchableOpacity onPress={() => setLossLimit(1000)} activeOpacity={0.7}>
+            <TouchableOpacity onPress={() => setLossLimit(1000)} activeOpacity={0.7} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.tickText}>₹1,000</Text>
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => setLossLimit(50000)} activeOpacity={0.7}>
+            <TouchableOpacity onPress={() => setLossLimit(50000)} activeOpacity={0.7} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.tickText}>₹50,000</Text>
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => setLossLimit(100000)} activeOpacity={0.7}>
+            <TouchableOpacity onPress={() => setLossLimit(100000)} activeOpacity={0.7} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.tickText}>₹1,00,000</Text>
             </TouchableOpacity>
           </View>
@@ -132,19 +132,19 @@ export default function TradingLimits({ navigation }: any) {
 
           {/* Ticks */}
           <View style={styles.ticksRow}>
-            <TouchableOpacity onPress={() => setMaxLeverage(1)} activeOpacity={0.7}>
+            <TouchableOpacity onPress={() => setMaxLeverage(1)} activeOpacity={0.7} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.tickText}>1×</Text>
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => setMaxLeverage(25)} activeOpacity={0.7}>
+            <TouchableOpacity onPress={() => setMaxLeverage(25)} activeOpacity={0.7} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.tickText}>25×</Text>
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => setMaxLeverage(50)} activeOpacity={0.7}>
+            <TouchableOpacity onPress={() => setMaxLeverage(50)} activeOpacity={0.7} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.tickText}>50×</Text>
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => setMaxLeverage(75)} activeOpacity={0.7}>
+            <TouchableOpacity onPress={() => setMaxLeverage(75)} activeOpacity={0.7} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.tickText}>75×</Text>
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => setMaxLeverage(100)} activeOpacity={0.7}>
+            <TouchableOpacity onPress={() => setMaxLeverage(100)} activeOpacity={0.7} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.tickText}>100×</Text>
             </TouchableOpacity>
           </View>
@@ -193,7 +193,8 @@ export default function TradingLimits({ navigation }: any) {
                   key={option}
                   style={[styles.breakChip, isSelected && styles.breakChipSelected]}
                   activeOpacity={0.8}
-                  onPress={() => setSelectedBreak(isSelected ? null : option)}>
+                  onPress={() => setSelectedBreak(isSelected ? null : option)}
+                  hitSlop={{ top: 12, bottom: 12, left: 3, right: 3 }}>
                   <Text style={[styles.breakChipText, isSelected && styles.breakChipTextSelected]}>
                     {option}
                   </Text>

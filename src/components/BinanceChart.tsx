@@ -329,7 +329,7 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
                     targets.forEach(t => t.timeScale().setVisibleLogicalRange(range));
                     isSyncing = false;
                     
-                    if (range.from < 50 && !isLoadingMore && !noMoreData) {
+                    if (range.from < 80 && !isLoadingMore && !noMoreData) {
                         isLoadingMore = true;
                         window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'loadMore' }));
                     }
@@ -1398,7 +1398,7 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
                     } else if (message.type === 'resetLoadingMore') {
                         isLoadingMore = false;
                     } else if (message.type === 'historical') {
-                        isLoadingMore = false;
+                        isSyncing = true;
                         if (!message.isLoadMore) {
                             noMoreData = false;
                         }
@@ -1423,7 +1423,7 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
                                 currentVolumeData = [...newVolumes, ...currentVolumeData];
                                 currentVolumeData.sort((a, b) => a.time - b.time);
                                 currentVolumeData = currentVolumeData.filter((item, pos, arr) => pos === 0 || item.time > arr[pos - 1].time);
-                            } else {
+                            } else if (message.noMoreData) {
                                 noMoreData = true;
                             }
                         } else {
@@ -1593,10 +1593,10 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
                         if(rData14 && rData14.length > 0) latestRSI14 = rData14[rData14.length - 1];
                         if(rData24 && rData24.length > 0) latestRSI24 = rData24[rData24.length - 1];
                         if(macdData.length > 0) latestMACD = macdData[macdData.length - 1];
-                        if(message.volumeData.length > 0) latestVol = message.volumeData[message.volumeData.length - 1];
-                        const vMA5 = calculateVolSMA(message.volumeData, currentVolSettings.ma1Period);
+                        if(currentVolumeData.length > 0) latestVol = currentVolumeData[currentVolumeData.length - 1];
+                        const vMA5 = calculateVolSMA(currentVolumeData, currentVolSettings.ma1Period);
                         if(vMA5.length > 0) latestVolMA5 = vMA5[vMA5.length - 1];
-                        const vMA10 = calculateVolSMA(message.volumeData, currentVolSettings.ma2Period);
+                        const vMA10 = calculateVolSMA(currentVolumeData, currentVolSettings.ma2Period);
                         if(vMA10.length > 0) latestVolMA10 = vMA10[vMA10.length - 1];
                         const kdjData = calculateKDJ(currentCandleData, currentKdjSettings.n || 9, currentKdjSettings.m1 || 3, currentKdjSettings.m2 || 3);
                         currentKdjData = kdjData;
@@ -1628,13 +1628,22 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
                         if (message.isLoadMore) {
                             if (addedCount > 0 && oldLogical) {
                                 try {
-                                    chart1.timeScale().setVisibleLogicalRange({
+                                    const shiftedRange = {
                                         from: oldLogical.from + addedCount,
                                         to: oldLogical.to + addedCount
+                                    };
+                                    chart1.timeScale().setVisibleLogicalRange(shiftedRange);
+                                    targets.forEach(t => {
+                                        try { t.timeScale().setVisibleLogicalRange(shiftedRange); } catch (e) {}
                                     });
                                 } catch (e) {}
                             } else if (oldLogical) {
-                                chart1.timeScale().setVisibleLogicalRange(oldLogical);
+                                try {
+                                    chart1.timeScale().setVisibleLogicalRange(oldLogical);
+                                    targets.forEach(t => {
+                                        try { t.timeScale().setVisibleLogicalRange(oldLogical); } catch (e) {}
+                                    });
+                                } catch (e) {}
                             }
                         } else {
                             if (currentCandleData.length > 0) {
@@ -1650,6 +1659,10 @@ const getChartHtml = (bg, textPrimary, textSecondary, border, isEmbedMode = fals
                         }
                         // Set chart1 to full height initially (no sub-panes active)
                         resizeAllCharts();
+                        requestAnimationFrame(function() {
+                            isSyncing = false;
+                            isLoadingMore = false;
+                        });
                     } else if (message.type === 'tick') {
                         if (!currentCandleData || currentCandleData.length === 0) return;
                         const lastCandle = currentCandleData.length > 0 ? currentCandleData[currentCandleData.length - 1] : null;
@@ -2619,7 +2632,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
             low = parseFloat(item[3]);
             close = parseFloat(item[4]);
             volume = parseFloat(item[5] || '0');
-            turnover = parseFloat(item[6] || '0');
+            turnover = parseFloat(item[7] || item[6] || '0');
         } else if (typeof item === 'object' && item) {
             time = parseInt(item.openTime || item.time || 0);
             if (time > 9999999999) time = Math.floor(time / 1000);
@@ -2666,8 +2679,91 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
         return Array.from(map.values()).sort((a, b) => a.time - b.time);
     };
 
-    // Fetch Historical Data (SunCrypto API with openTime/closeTime support & continuous history fallback)
+    const inrRateRef = useRef<number>(95.7);
+    const fetchRequestIdRef = useRef<number>(0);
+
+    const resolveInrRate = async () => {
+        if (!symbol.endsWith('INR')) return 1;
+        try {
+            const rateRes = await apiClient.get('/api/admin/rate/USDTINR').then(r => r.data).catch(() => null);
+            if (rateRes && (rateRes.parsedRate || rateRes.redisValue)) {
+                const parsed = parseFloat(rateRes.parsedRate || rateRes.redisValue);
+                if (!isNaN(parsed) && parsed > 0) {
+                    inrRateRef.current = parsed;
+                }
+            }
+        } catch (e) { }
+        return inrRateRef.current || 95.7;
+    };
+
+    const normalizeRawKlineItems = (
+        list: any[],
+        options: { priceScale?: number; volumeScale?: number; maxTimeMs?: number } = {}
+    ) => {
+        const priceScale = options.priceScale ?? 1;
+        const volumeScale = options.volumeScale ?? 1;
+        const maxTimeMs = options.maxTimeMs;
+        const parsed: any[] = [];
+        list.forEach((item: any) => {
+            const p = parseCandleItem(item);
+            if (!p) return;
+            const itemMs = p.time * 1000;
+            if (maxTimeMs !== undefined && itemMs >= maxTimeMs) return;
+            if (priceScale !== 1 || volumeScale !== 1) {
+                parsed.push({
+                    ...p,
+                    open: p.open * priceScale,
+                    high: p.high * priceScale,
+                    low: p.low * priceScale,
+                    close: p.close * priceScale,
+                    volume: p.volume * volumeScale,
+                    turnover: (p.turnover || 0) * (symbol.endsWith('INR') ? inrRateRef.current : 1),
+                });
+            } else {
+                parsed.push(p);
+            }
+        });
+        return parsed;
+    };
+
+    const extractSunCryptoKlineList = (json: any): any[] => {
+        if (Array.isArray(json)) return json;
+        if (json && Array.isArray(json.klines)) return json.klines;
+        if (json && json.code === '00000' && Array.isArray(json.data)) return json.data;
+        return [];
+    };
+
+    const fetchSunCryptoKlinePage = async (
+        targetSymbol: string,
+        apiInterval: string,
+        startTime: number,
+        endTime: number,
+        limit: number,
+        priceScale = 1,
+        maxTimeMs?: number
+    ): Promise<any[]> => {
+        const url = `/api/kline/${targetSymbol}/${apiInterval}?limit=${limit}&startTime=${startTime}&endTime=${endTime}`;
+        try {
+            let res = await apiClient.get(url);
+            let json = res.data;
+            if (json && (json.status === 'activating' || json.status === 'warming_up')) {
+                await new Promise(resolve => setTimeout(resolve, 1000));
+                res = await apiClient.get(url);
+                json = res.data;
+            }
+            const rawList = extractSunCryptoKlineList(json);
+            return normalizeRawKlineItems(rawList, { priceScale, maxTimeMs });
+        } catch (e) {
+            return [];
+        }
+    };
+
+    // Fetch Historical Data (SunCrypto API only, with startTime & endTime)
     const fetchHistoricalData = async (currentInterval: string) => {
+        const reqId = ++fetchRequestIdRef.current;
+        loadingMoreHistory.current = false;
+        oldestTime.current = null;
+        serverAllCandlesRef.current = [];
         setLoadingData(true);
         try {
             // Also fetch 24h ticker for header banner
@@ -2691,64 +2787,48 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                 })
                 .catch(() => { });
 
-            // Fetch dynamic USDTINR rate for INR conversion if needed
-            let inrRate = 95.7;
-            if (symbol.endsWith('INR')) {
-                try {
-                    const rateRes = await apiClient.get('/api/admin/rate/USDTINR').then(r => r.data).catch(() => null);
-                    if (rateRes && (rateRes.parsedRate || rateRes.redisValue)) {
-                        inrRate = parseFloat(rateRes.parsedRate || rateRes.redisValue) || 95.7;
-                    }
-                } catch (e) { }
-            }
+            const isINR = symbol.endsWith('INR');
+            const inrRate = await resolveInrRate();
+            if (reqId !== fetchRequestIdRef.current) return;
 
-            const underlyingSymbol = symbol.endsWith('INR') ? symbol.replace('INR', 'USDT') : symbol;
+            const underlyingSymbol = isINR ? symbol.replace('INR', 'USDT') : symbol;
+            const apiInterval = currentInterval === '1s' ? '1m' : currentInterval;
+            const spanSec = INTERVAL_SECONDS_MAP[apiInterval] || 900;
+            const endTime = Date.now();
+            const startTime = Math.max(0, endTime - 500 * spanSec * 1000);
 
-            // 1. Primary: Direct requested interval from SunCrypto API (fetch full available history limit=1500)
-            let rawList: any[] = [];
-            const primaryUrl = `/api/kline/${symbol}/${currentInterval}?limit=1500`;
-            try {
-                const response = await apiClient.get(primaryUrl);
-                const json = response.data;
-                if (Array.isArray(json)) rawList = json;
-                else if (json && Array.isArray(json.klines)) rawList = json.klines;
-                else if (json && json.code === '00000' && Array.isArray(json.data)) rawList = json.data;
-            } catch (e) { }
+            // 1. Primary: SunCrypto API with limit=500, startTime & endTime
+            let parsedCandles = await fetchSunCryptoKlinePage(
+                symbol,
+                apiInterval,
+                startTime,
+                endTime,
+                500
+            );
 
             // 2. If INR pair has very few candles, load underlying USDT from SunCrypto API converted by inrRate
-            if (rawList.length < 50 && symbol.endsWith('INR')) {
-                try {
-                    const uRes = await apiClient.get(`/api/kline/${underlyingSymbol}/${currentInterval}?limit=1500`);
-                    const uJson = uRes.data;
-                    const uKlines = (uJson && Array.isArray(uJson.klines)) ? uJson.klines : (Array.isArray(uJson) ? uJson : []);
-                    if (uKlines.length > rawList.length) {
-                        rawList = uKlines.map((k: any) => ({
-                            ...k,
-                            symbol: symbol,
-                            open: (parseFloat(k.open) * inrRate).toFixed(2),
-                            high: (parseFloat(k.high) * inrRate).toFixed(2),
-                            low: (parseFloat(k.low) * inrRate).toFixed(2),
-                            close: (parseFloat(k.close) * inrRate).toFixed(2),
-                            quoteVolume: (parseFloat(k.quoteVolume || '0') * inrRate).toFixed(2),
-                        }));
-                    }
-                } catch (e) { }
+            if (parsedCandles.length < 50 && isINR) {
+                const uParsed = await fetchSunCryptoKlinePage(
+                    underlyingSymbol,
+                    apiInterval,
+                    startTime,
+                    endTime,
+                    500,
+                    inrRate
+                );
+                if (uParsed.length > parsedCandles.length) {
+                    parsedCandles = uParsed;
+                }
             }
 
-            if (rawList.length > 0) {
-                const parsedCandles: any[] = [];
-                rawList.forEach(item => {
-                    const p = parseCandleItem(item);
-                    if (p) parsedCandles.push(p);
-                });
+            if (reqId !== fetchRequestIdRef.current) return;
 
-                // Deduplicate base candles
+            if (parsedCandles.length > 0) {
                 const baseMap = new Map<number, any>();
                 parsedCandles.forEach(c => baseMap.set(c.time, c));
                 let cleanCandles = Array.from(baseMap.values()).sort((a, b) => a.time - b.time);
-
-                if (INTERVAL_SECONDS_MAP[currentInterval] > 900) {
-                    cleanCandles = aggregateCandlesByInterval(cleanCandles, currentInterval);
+                if (cleanCandles.length > 500) {
+                    cleanCandles = cleanCandles.slice(cleanCandles.length - 500);
                 }
 
                 const allCandleData: any[] = [];
@@ -2771,163 +2851,151 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                     });
                 });
 
-                // Save full history list in ref for progressive 500-candle pagination on scroll
-                serverAllCandlesRef.current = allCandleData.map((c, idx) => ({
-                    candle: c,
-                    volume: allVolumeData[idx]
-                }));
-
-                // Take latest 500 candles for initial view
-                const initialChunkCandles = allCandleData.slice(Math.max(0, allCandleData.length - 500));
-                const initialChunkVolumes = allVolumeData.slice(Math.max(0, allVolumeData.length - 500));
-
-                if (initialChunkCandles.length > 0) {
-                    oldestTime.current = initialChunkCandles[0].time;
-                    lastAggregatedCandleRef.current = { ...initialChunkCandles[initialChunkCandles.length - 1] };
+                if (allCandleData.length > 0) {
+                    oldestTime.current = allCandleData[0].time;
+                    lastAggregatedCandleRef.current = { ...allCandleData[allCandleData.length - 1] };
                 }
 
                 if (webviewRef.current) {
                     webviewRef.current.postMessage(JSON.stringify({
                         type: 'historical',
                         isLoadMore: false,
-                        candleData: initialChunkCandles,
-                        volumeData: initialChunkVolumes,
+                        candleData: allCandleData,
+                        volumeData: allVolumeData,
                         symbol: displaySymbol,
                         interval: activeInterval
                     }));
                 }
             }
-        } catch (error) {
-            console.warn('[BinanceChart] fetchHistoricalData error:', error);
+        } catch {
+            // Ignore chart historical fetch error
         } finally {
-            setLoadingData(false);
+            if (reqId === fetchRequestIdRef.current) {
+                setLoadingData(false);
+            }
         }
     };
 
     const fetchMoreHistoricalData = async () => {
         if (loadingMoreHistory.current || !oldestTime.current) return;
         loadingMoreHistory.current = true;
+        const reqId = fetchRequestIdRef.current;
         try {
             const currentInterval = activeInterval;
+            const apiInterval = currentInterval === '1s' ? '1m' : currentInterval;
+            const spanSec = INTERVAL_SECONDS_MAP[apiInterval] || 900;
             const curOldest = oldestTime.current;
             const oldestMs = curOldest * 1000;
             const endTime = oldestMs - 1;
-            const underlyingSymbol = symbol.endsWith('INR') ? symbol.replace('INR', 'USDT') : symbol;
+            const lookbackBars = apiInterval === '1M' ? 530 : 500;
+            const startTime = Math.max(0, endTime - lookbackBars * spanSec * 1000);
+            const isINR = symbol.endsWith('INR');
+            const underlyingSymbol = isINR ? symbol.replace('INR', 'USDT') : symbol;
+            const inrRate = isINR ? (inrRateRef.current || 95.7) : 1;
 
-            let inrRate = 95.7;
-            if (symbol.endsWith('INR')) {
-                try {
-                    const rateRes = await apiClient.get('/api/admin/rate/USDTINR').then(r => r.data).catch(() => null);
-                    if (rateRes && (rateRes.parsedRate || rateRes.redisValue)) {
-                        inrRate = parseFloat(rateRes.parsedRate || rateRes.redisValue) || 95.7;
+            // 1. Primary SunCrypto API with explicit startTime, endTime & limit=500
+            let olderCandles = await fetchSunCryptoKlinePage(
+                symbol,
+                apiInterval,
+                startTime,
+                endTime,
+                500,
+                1,
+                oldestMs
+            );
+
+            // 2. If INR & empty, check underlying USDT on SunCrypto API with startTime & endTime
+            if (olderCandles.length === 0 && isINR) {
+                olderCandles = await fetchSunCryptoKlinePage(
+                    underlyingSymbol,
+                    apiInterval,
+                    startTime,
+                    endTime,
+                    500,
+                    inrRate,
+                    oldestMs
+                );
+            }
+
+            // 3. Fallback to larger SunCrypto cache window (limit=1500) with startTime & endTime if 500 returned no older items
+            if (olderCandles.length === 0) {
+                olderCandles = await fetchSunCryptoKlinePage(
+                    symbol,
+                    apiInterval,
+                    startTime,
+                    endTime,
+                    1500,
+                    1,
+                    oldestMs
+                );
+                if (olderCandles.length === 0 && isINR) {
+                    olderCandles = await fetchSunCryptoKlinePage(
+                        underlyingSymbol,
+                        apiInterval,
+                        startTime,
+                        endTime,
+                        1500,
+                        inrRate,
+                        oldestMs
+                    );
+                }
+            }
+
+            if (reqId !== fetchRequestIdRef.current) return;
+
+            if (olderCandles.length > 0) {
+                const baseMap = new Map<number, any>();
+                olderCandles.forEach(c => {
+                    if (c.time < curOldest) baseMap.set(c.time, c);
+                });
+                let cleanCandles = Array.from(baseMap.values()).sort((a, b) => a.time - b.time);
+                if (cleanCandles.length > 500) {
+                    cleanCandles = cleanCandles.slice(cleanCandles.length - 500);
+                }
+
+                const candleChunk: any[] = [];
+                const volumeChunk: any[] = [];
+                cleanCandles.forEach(c => {
+                    candleChunk.push({
+                        time: c.time,
+                        open: c.open,
+                        high: c.high,
+                        low: c.low,
+                        close: c.close,
+                        volume: c.volume
+                    });
+                    volumeChunk.push({
+                        time: c.time,
+                        value: c.volume,
+                        turnover: c.turnover || 0,
+                        color: c.close >= c.open ? Colors.green : Colors.red
+                    });
+                });
+
+                if (candleChunk.length > 0) {
+                    oldestTime.current = candleChunk[0].time;
+                    if (webviewRef.current) {
+                        webviewRef.current.postMessage(JSON.stringify({
+                            type: 'historical',
+                            isLoadMore: true,
+                            candleData: candleChunk,
+                            volumeData: volumeChunk
+                        }));
                     }
-                } catch (e) { }
-            }
-
-            let candleChunk: any[] = [];
-            let volumeChunk: any[] = [];
-
-            // 1. Check local server cache for previous 500 candles before current oldestTime
-            if (serverAllCandlesRef.current && serverAllCandlesRef.current.length > 0) {
-                const olderItems = serverAllCandlesRef.current.filter(item => item.candle.time < curOldest);
-                if (olderItems.length > 0) {
-                    const chunk = olderItems.slice(Math.max(0, olderItems.length - 500));
-                    candleChunk = chunk.map(i => i.candle);
-                    volumeChunk = chunk.map(i => i.volume);
+                    return;
                 }
             }
 
-            // 2. If local cache exhausted, try querying SunCrypto API with endTime query parameter
-            if (candleChunk.length === 0) {
-                let olderList: any[] = [];
-                try {
-                    const scUrl = `/api/kline/${symbol}/${currentInterval}?limit=500&endTime=${endTime}&closeTime=${endTime}`;
-                    const scRes = await apiClient.get(scUrl);
-                    const scJson = scRes.data;
-                    const list = (scJson && Array.isArray(scJson.klines)) ? scJson.klines : (Array.isArray(scJson) ? scJson : []);
-                    const validOlder = list.filter((k: any) => {
-                        const t = parseInt(k.openTime || k.time || 0);
-                        return t > 0 && t < oldestMs;
-                    });
-                    if (validOlder.length > 0) olderList = validOlder;
-                } catch (e) { }
-
-                if (olderList.length === 0 && symbol.endsWith('INR')) {
-                    try {
-                        const uUrl = `/api/kline/${underlyingSymbol}/${currentInterval}?limit=500&endTime=${endTime}&closeTime=${endTime}`;
-                        const uRes = await apiClient.get(uUrl);
-                        const uJson = uRes.data;
-                        const uList = (uJson && Array.isArray(uJson.klines)) ? uJson.klines : (Array.isArray(uJson) ? uJson : []);
-                        const validOlder = uList.filter((k: any) => {
-                            const t = parseInt(k.openTime || k.time || 0);
-                            return t > 0 && t < oldestMs;
-                        });
-                        if (validOlder.length > 0) {
-                            olderList = validOlder.map((k: any) => ({
-                                ...k,
-                                symbol: symbol,
-                                open: (parseFloat(k.open) * inrRate).toFixed(2),
-                                high: (parseFloat(k.high) * inrRate).toFixed(2),
-                                low: (parseFloat(k.low) * inrRate).toFixed(2),
-                                close: (parseFloat(k.close) * inrRate).toFixed(2),
-                                quoteVolume: (parseFloat(k.quoteVolume || '0') * inrRate).toFixed(2),
-                            }));
-                        }
-                    } catch (e) { }
-                }
-
-                if (olderList.length > 0) {
-                    const parsedCandles: any[] = [];
-                    olderList.forEach(item => {
-                        const p = parseCandleItem(item);
-                        if (p && p.time < curOldest) parsedCandles.push(p);
-                    });
-
-                    const baseMap = new Map<number, any>();
-                    parsedCandles.forEach(c => baseMap.set(c.time, c));
-                    let cleanCandles = Array.from(baseMap.values()).sort((a, b) => a.time - b.time);
-
-                    if (INTERVAL_SECONDS_MAP[currentInterval] > 900) {
-                        cleanCandles = aggregateCandlesByInterval(cleanCandles, currentInterval);
-                    }
-
-                    cleanCandles.forEach(c => {
-                        candleChunk.push({
-                            time: c.time,
-                            open: c.open,
-                            high: c.high,
-                            low: c.low,
-                            close: c.close,
-                            volume: c.volume
-                        });
-                        volumeChunk.push({
-                            time: c.time,
-                            value: c.volume,
-                            turnover: c.turnover || 0,
-                            color: c.close >= c.open ? Colors.green : Colors.red
-                        });
-                    });
-                }
-            }
-
-            if (candleChunk.length > 0) {
-                oldestTime.current = candleChunk[0].time;
-                if (webviewRef.current) {
-                    webviewRef.current.postMessage(JSON.stringify({
-                        type: 'historical',
-                        isLoadMore: true,
-                        candleData: candleChunk,
-                        volumeData: volumeChunk
-                    }));
-                }
-            } else {
-                if (webviewRef.current) {
-                    webviewRef.current.postMessage(JSON.stringify({ type: 'resetLoadingMore' }));
-                }
+            if (webviewRef.current) {
+                setTimeout(() => {
+                    webviewRef.current?.postMessage(JSON.stringify({ type: 'resetLoadingMore' }));
+                }, 600);
             }
         } catch (error) {
             if (webviewRef.current) {
-                webviewRef.current.postMessage(JSON.stringify({ type: 'resetLoadingMore' }));
+                setTimeout(() => {
+                    webviewRef.current?.postMessage(JSON.stringify({ type: 'resetLoadingMore' }));
+                }, 600);
             }
         } finally {
             loadingMoreHistory.current = false;
@@ -3121,19 +3189,18 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
         // Periodic background poll every 10s to ensure candles keep flowing seamlessly even if WS hiccups
         const pollInterval = setInterval(() => {
             if (chartReady) {
-                apiClient.get(`/api/kline/${symbol}/${INTERVAL_SECONDS_MAP[activeInterval] > 900 ? '15m' : activeInterval}?limit=500`)
+                const pollIv = activeInterval === '1s' ? '1m' : activeInterval;
+                apiClient.get(`/api/kline/${symbol}/${pollIv}?limit=2`)
                     .then(res => res.data)
                     .then(json => {
                         if (json && Array.isArray(json.klines) && json.klines.length > 0 && webviewRef.current) {
                             const lastK = json.klines[json.klines.length - 1];
                             const p = parseCandleItem(lastK);
                             if (p) {
-                                const span = INTERVAL_SECONDS_MAP[activeInterval] || 900;
-                                const bucketTime = Math.floor(p.time / span) * span;
                                 webviewRef.current.postMessage(JSON.stringify({
                                     type: 'tick',
                                     candleData: {
-                                        time: bucketTime,
+                                        time: p.time,
                                         open: p.open,
                                         high: p.high,
                                         low: p.low,
@@ -3141,7 +3208,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                         volume: p.volume
                                     },
                                     volumeData: {
-                                        time: bucketTime,
+                                        time: p.time,
                                         value: p.volume,
                                         turnover: p.turnover,
                                         color: p.close >= p.open ? Colors.green : Colors.red
@@ -3231,7 +3298,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                     }, 50);
                 }
             } else if (data.type === 'error') {
-                console.warn('=== CHART HTML ERROR ===', data.message, data.stack);
+                // Chart WebView error
             } else if (data.type === 'removeIndicator') {
                 setActiveIndicators(prev => prev.filter(i => i !== data.indicator));
             } else if (data.type === 'loadMore') {
@@ -3393,13 +3460,14 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                 {!embedMode && (
                     <View style={[styles.header, { backgroundColor: dynamicBg }]}>
                         <View style={styles.headerLeft}>
-                            <TouchableOpacity onPress={() => navigation.goBack()} style={{ padding: 4, marginRight: 12 }}>
+                            <TouchableOpacity onPress={() => navigation.goBack()} style={{ padding: 4, marginRight: 12 }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                 <Text style={{ color: Colors.textSecondary, fontSize: 24, lineHeight: 24 }}>←</Text>
                             </TouchableOpacity>
                             <View>
                                 <TouchableOpacity
                                     onPress={() => onSelectSymbol ? onSelectSymbol() : null}
-                                    style={{ flexDirection: 'row', alignItems: 'center' }}>
+                                    style={{ flexDirection: 'row', alignItems: 'center' }}
+                                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                     <Text style={[styles.headerTitle, { color: Colors.textPrimary, fontSize: 18, fontWeight: 'bold' }]}>{symbol}</Text>
                                     <View style={{ backgroundColor: '#2B3139', borderRadius: 4, paddingHorizontal: 4, paddingVertical: 2, marginLeft: 6, flexDirection: 'row', alignItems: 'center' }}>
                                         <Text style={{ color: Colors.textSecondary, fontSize: 10, fontWeight: '600' }}>Perp</Text>
@@ -3410,12 +3478,12 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                             </View>
                         </View>
                         <View style={styles.headerRight}>
-                            <TouchableOpacity style={{ padding: 8, marginHorizontal: 4 }}>
+                            <TouchableOpacity style={{ padding: 8, marginHorizontal: 4 }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                 <Svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={Colors.textPrimary} strokeWidth="2">
                                     <Path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
                                 </Svg>
                             </TouchableOpacity>
-                            <TouchableOpacity style={{ padding: 8, marginLeft: 4 }}>
+                            <TouchableOpacity style={{ padding: 8, marginLeft: 4 }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                 <Svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={Colors.textPrimary} strokeWidth="2">
                                     <Path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
                                     <Path d="M13.73 21a2 2 0 0 1-3.46 0" />
@@ -3494,7 +3562,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                     styles.intervalContainer,
                                     activeInterval === int.value && { backgroundColor: 'transparent' }
                                 ]}
-                            >
+                                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                 <Text style={[
                                     styles.intervalText,
                                     { color: dynamicTextSecondary },
@@ -3515,7 +3583,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                 <TouchableOpacity
                                     style={styles.intervalContainer}
                                     onPress={() => setMoreModalVisible(true)}
-                                >
+                                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                     <Text style={[
                                         styles.intervalText,
                                         { color: dynamicTextSecondary },
@@ -3530,15 +3598,15 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                     </ScrollView>
 
                     <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                        <TouchableOpacity style={styles.toolBtn} onPress={() => setChartTypeModalVisible(true)}>
+                        <TouchableOpacity style={styles.toolBtn} onPress={() => setChartTypeModalVisible(true)} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                             <ChartIcon type={selectedChartType} color={dynamicTextSecondary} />
                         </TouchableOpacity>
 
-                        <TouchableOpacity style={styles.toolBtn} onPress={() => setIndicatorsModalVisible(true)}>
+                        <TouchableOpacity style={styles.toolBtn} onPress={() => setIndicatorsModalVisible(true)} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                             <ToolIcon type="settings" color={dynamicTextSecondary} />
                         </TouchableOpacity>
 
-                        <TouchableOpacity style={styles.toolBtn} onPress={() => setSnapshotModalVisible(true)}>
+                        <TouchableOpacity style={styles.toolBtn} onPress={() => setSnapshotModalVisible(true)} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                             <Svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={dynamicTextSecondary} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
                                 <Path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
                                 <Circle cx="12" cy="13" r="4" />
@@ -3628,7 +3696,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                     key={label}
                                     style={{ marginRight: 16 }}
                                     onPress={() => toggleIndicator(full)}
-                                >
+                                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                     <Text style={{ color: isActive ? ColorPath.lightgreen : Colors.textSecondary, fontSize: 12, fontWeight: isActive ? 'bold' : 'normal' }}>{label}</Text>
                                 </TouchableOpacity>
                             );
@@ -3650,12 +3718,12 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                     key={label}
                                     style={{ marginRight: 16 }}
                                     onPress={() => toggleIndicator(full)}
-                                >
+                                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                     <Text style={{ color: isActive ? ColorPath.lightgreen : dynamicTextSecondary, fontSize: 12, fontWeight: isActive ? 'bold' : 'normal' }}>{label}</Text>
                                 </TouchableOpacity>
                             );
                         })}
-                        <TouchableOpacity style={{ paddingHorizontal: 4 }} onPress={() => setIndicatorsModalVisible(true)}>
+                        <TouchableOpacity style={{ paddingHorizontal: 4 }} onPress={() => setIndicatorsModalVisible(true)} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                             <Svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={dynamicTextSecondary} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                 <Path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" />
                             </Svg>
@@ -3691,10 +3759,10 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                             </View>
                         </View>
                         <View style={styles.tradeButtons}>
-                            <TouchableOpacity style={[styles.tradeBtn, { backgroundColor: Colors.green }]} onPress={() => navigation?.navigate && navigation.navigate('Trade', { symbol, action: 'BUY' })}>
+                            <TouchableOpacity style={[styles.tradeBtn, { backgroundColor: Colors.green }]} onPress={() => navigation?.navigate && navigation.navigate('Trade', { symbol, action: 'BUY' })} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                 <Text style={styles.tradeBtnText}>Buy / Long</Text>
                             </TouchableOpacity>
-                            <TouchableOpacity style={[styles.tradeBtn, { backgroundColor: Colors.red }]} onPress={() => navigation?.navigate && navigation.navigate('Trade', { symbol, action: 'SELL' })}>
+                            <TouchableOpacity style={[styles.tradeBtn, { backgroundColor: Colors.red }]} onPress={() => navigation?.navigate && navigation.navigate('Trade', { symbol, action: 'SELL' })} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                 <Text style={styles.tradeBtnText}>Sell / Short</Text>
                             </TouchableOpacity>
                         </View>
@@ -3718,7 +3786,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                 changeChartState({ interval: item.value });
                                                 setMoreModalVisible(false);
                                             }}
-                                        >
+                                            hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                             <Text style={[styles.modalItemText, { color: dynamicTextPrimary }, activeInterval === item.value && styles.activeModalItemText]}>{item.label}</Text>
                                             <TouchableOpacity onPress={(e) => {
                                                 e.stopPropagation();
@@ -3743,7 +3811,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                     <View style={{ backgroundColor: dynamicBg, paddingBottom: Platform.OS === 'ios' ? 40 : 20, paddingTop: 20, borderTopLeftRadius: 16, borderTopRightRadius: 16 }}>
                         <Text style={{ color: dynamicTextSecondary, fontSize: 12, marginLeft: 20, marginBottom: 16, fontWeight: '600' }}>CHART SNAPSHOT</Text>
 
-                        <TouchableOpacity style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 14, paddingHorizontal: 20 }} onPress={handleDownloadImage}>
+                        <TouchableOpacity style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 14, paddingHorizontal: 20 }} onPress={handleDownloadImage} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                             <Svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={dynamicTextPrimary} strokeWidth="1.5">
                                 <Path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                                 <Polyline points="7 10 12 15 17 10" />
@@ -3752,7 +3820,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                             <Text style={{ color: dynamicTextPrimary, fontSize: 16, marginLeft: 16 }}>Download image</Text>
                         </TouchableOpacity>
 
-                        <TouchableOpacity style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 14, paddingHorizontal: 20 }} onPress={handleCopyImage}>
+                        <TouchableOpacity style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 14, paddingHorizontal: 20 }} onPress={handleCopyImage} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                             <Svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={dynamicTextPrimary} strokeWidth="1.5">
                                 <Rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
                                 <Path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
@@ -3784,7 +3852,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                     changeChartState({ type: item });
                                                     setChartTypeModalVisible(false);
                                                 }}
-                                            >
+                                                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                                                     <View style={{ marginRight: 12, opacity: selectedChartType === item ? 1 : 0.6 }}>
                                                         <ChartIcon type={item} color={selectedChartType === item ? (!isLight ? '#000000' : Colors.textPrimary) : dynamicTextSecondary} />
@@ -3818,7 +3886,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                     <StatusBar barStyle={!isLight ? 'light-content' : 'dark-content'} backgroundColor={!isLight ? '#000000' : '#FFFFFF'} />
                     <View style={{ flex: 1, backgroundColor: !isLight ? '#000000' : '#FFFFFF' }}>
                         <View style={[styles.indicatorModalHeader, { paddingTop: Platform.OS === 'android' ? Math.max(insets.top, 12) : 10, paddingBottom: 14 }]}>
-                            <TouchableOpacity onPress={() => { if (subSettingsVisible) { setSubSettingsVisible(false); } else { setIndicatorsModalVisible(false); } }} style={{ padding: 6, marginRight: 8 }}>
+                            <TouchableOpacity onPress={() => { if (subSettingsVisible) { setSubSettingsVisible(false); } else { setIndicatorsModalVisible(false); } }} style={{ padding: 6, marginRight: 8 }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                 <ArrowLeft size={22} color={!isLight ? '#EAECEF' : '#1E2329'} />
                             </TouchableOpacity>
                             <Text style={[styles.indicatorModalTitle, { color: !isLight ? '#EAECEF' : '#1E2329', flex: 1 }]}>
@@ -3856,7 +3924,8 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                     } else {
                                                         toggleIndicator(item.fullName);
                                                     }
-                                                }}>
+                                                }}
+                                                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                     <View>
                                                         <Text style={{ color: isActive ? ColorPath.lightgreen : (!isLight ? '#EAECEF' : '#1E2329'), fontSize: 16, fontWeight: 'bold' }}>{item.label}</Text>
                                                         <Text style={{ color: '#848E9C', fontSize: 12, marginTop: 4 }}>{item.desc}</Text>
@@ -3895,7 +3964,8 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                     } else {
                                                         toggleIndicator(item.fullName);
                                                     }
-                                                }}>
+                                                }}
+                                                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                     <View>
                                                         <Text style={{ color: isActive ? ColorPath.lightgreen : (!isLight ? '#EAECEF' : '#1E2329'), fontSize: 16, fontWeight: 'bold' }}>{item.label}</Text>
                                                         <Text style={{ color: '#848E9C', fontSize: 12, marginTop: 4 }}>{item.desc}</Text>
@@ -3936,7 +4006,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                         toggleIndicator(item.fullName);
                                                     }
                                                 }}
-                                            >
+                                                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                 {(() => {
                                                     const allItems = [
                                                         { key: 'MA', fullName: 'Simple Moving Average' },
@@ -3981,7 +4051,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                     </View>
                                                     {settings.map((s, i) => (
                                                         <View key={i} style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 0, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: !isLight ? '#2B3139' : '#EAECEF' }}>
-                                                            <TouchableOpacity style={{ width: 90, flexDirection: 'row', alignItems: 'center' }} onPress={() => setter(prev => prev.map((p, j) => j === i ? { ...p, enabled: !p.enabled } : p))}>
+                                                            <TouchableOpacity style={{ width: 90, flexDirection: 'row', alignItems: 'center' }} onPress={() => setter(prev => prev.map((p, j) => j === i ? { ...p, enabled: !p.enabled } : p))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <View style={{ width: 20, height: 20, borderRadius: 4, borderWidth: 1, borderColor: s.enabled ? 'transparent' : '#848E9C', backgroundColor: s.enabled ? !isLight ? '#EAECEF' : '#1E2329' : 'transparent', alignItems: 'center', justifyContent: 'center', marginRight: 8 }}>
                                                                     {s.enabled && <Text style={{ color: !isLight ? '#1E2329' : '#FFF', fontSize: 12, fontWeight: 'bold' }}>✓</Text>}
                                                                 </View>
@@ -3998,7 +4068,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                             </View>
                                                             <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6 }}>
                                                                 {[1, 2, 3].map(w => (
-                                                                    <TouchableOpacity key={w} onPress={() => setter(prev => prev.map((p, j) => j === i ? { ...p, width: w } : p))}>
+                                                                    <TouchableOpacity key={w} onPress={() => setter(prev => prev.map((p, j) => j === i ? { ...p, width: w } : p))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                         <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 4, borderWidth: s.width === w ? 1.5 : 0, borderColor: s.color, backgroundColor: s.width === w ? `${s.color}20` : 'transparent' }}>
                                                                             <View style={{ width: 12, height: w === 1 ? 1 : w === 2 ? 2 : 3, backgroundColor: s.width === w ? s.color : '#848E9C', borderRadius: 1 }} />
                                                                         </View>
@@ -4007,7 +4077,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                             </View>
                                                             <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
                                                                 {['#FCD535', '#C056B9', '#0ECB81', '#00C7D8'].map(c => (
-                                                                    <TouchableOpacity key={c} onPress={() => setter(prev => prev.map((p, j) => j === i ? { ...p, color: c } : p))}>
+                                                                    <TouchableOpacity key={c} onPress={() => setter(prev => prev.map((p, j) => j === i ? { ...p, color: c } : p))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                         <View style={{ width: 14, height: 14, backgroundColor: c, borderRadius: 2, borderWidth: s.color === c ? 2 : 0, borderColor: !isLight ? '#FFF' : '#000', margin: 2 }} />
                                                                     </TouchableOpacity>
                                                                 ))}
@@ -4049,7 +4119,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                         <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'center', gap: 6 }}>
                                                             {[1, 2, 3].map(w => (
-                                                                <TouchableOpacity key={w} onPress={() => setTempBollSettings(prev => ({ ...prev, width: w }))}>
+                                                                <TouchableOpacity key={w} onPress={() => setTempBollSettings(prev => ({ ...prev, width: w }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 4, borderWidth: (tempBollSettings.width || 1) === w ? 1.5 : 0, borderColor: tempBollSettings[opt.colorKey] || opt.defaultColor, backgroundColor: (tempBollSettings.width || 1) === w ? `${tempBollSettings[opt.colorKey] || opt.defaultColor}20` : 'transparent' }}>
                                                                         <View style={{ width: 12, height: w === 1 ? 1 : w === 2 ? 2 : 3, backgroundColor: (tempBollSettings.width || 1) === w ? (tempBollSettings[opt.colorKey] || opt.defaultColor) : '#848E9C', borderRadius: 1 }} />
                                                                     </View>
@@ -4059,7 +4129,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                         <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
                                                             {['#FCD535', '#C056B9', '#0ECB81', '#00C7D8', '#8A2BE2', '#F6465D'].slice(0, 4).map(c => (
-                                                                <TouchableOpacity key={c} onPress={() => setTempBollSettings(prev => ({ ...prev, [opt.colorKey]: c }))}>
+                                                                <TouchableOpacity key={c} onPress={() => setTempBollSettings(prev => ({ ...prev, [opt.colorKey]: c }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <View style={{ width: 14, height: 14, backgroundColor: c, borderRadius: 2, borderWidth: (tempBollSettings[opt.colorKey] || opt.defaultColor) === c ? 2 : 0, borderColor: !isLight ? '#FFF' : '#000', margin: 2 }} />
                                                                 </TouchableOpacity>
                                                             ))}
@@ -4091,7 +4161,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                 {/* DIF */}
                                                 <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 0, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: !isLight ? '#2B3139' : '#EAECEF' }}>
-                                                    <TouchableOpacity style={{ width: 90, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempMacdSettings(prev => ({ ...prev, difEnabled: prev.difEnabled === false ? true : false }))}>
+                                                    <TouchableOpacity style={{ width: 90, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempMacdSettings(prev => ({ ...prev, difEnabled: prev.difEnabled === false ? true : false }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                         <View style={{ width: 20, height: 20, borderRadius: 4, borderWidth: 1, borderColor: tempMacdSettings.difEnabled !== false ? 'transparent' : '#848E9C', backgroundColor: tempMacdSettings.difEnabled !== false ? !isLight ? '#EAECEF' : '#1E2329' : 'transparent', alignItems: 'center', justifyContent: 'center', marginRight: 8 }}>
                                                             {tempMacdSettings.difEnabled !== false && <Text style={{ color: !isLight ? '#1E2329' : '#FFF', fontSize: 12, fontWeight: 'bold' }}>✓</Text>}
                                                         </View>
@@ -4100,7 +4170,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                     <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'center', gap: 6 }}>
                                                         {[1, 2, 3].map(w => (
-                                                            <TouchableOpacity key={w} onPress={() => setTempMacdSettings(prev => ({ ...prev, difWidth: w }))}>
+                                                            <TouchableOpacity key={w} onPress={() => setTempMacdSettings(prev => ({ ...prev, difWidth: w }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 4, borderWidth: (tempMacdSettings.difWidth || 1) === w ? 1.5 : 0, borderColor: tempMacdSettings.difColor || '#FCD535', backgroundColor: (tempMacdSettings.difWidth || 1) === w ? `${tempMacdSettings.difColor || '#FCD535'}20` : 'transparent' }}>
                                                                     <View style={{ width: 12, height: w === 1 ? 1 : w === 2 ? 2 : 3, backgroundColor: (tempMacdSettings.difWidth || 1) === w ? (tempMacdSettings.difColor || '#FCD535') : '#848E9C', borderRadius: 1 }} />
                                                                 </View>
@@ -4110,7 +4180,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                     <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
                                                         {['#FCD535', '#C056B9', '#0ECB81', '#00C7D8'].map(c => (
-                                                            <TouchableOpacity key={c} onPress={() => setTempMacdSettings(prev => ({ ...prev, difColor: c }))}>
+                                                            <TouchableOpacity key={c} onPress={() => setTempMacdSettings(prev => ({ ...prev, difColor: c }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <View style={{ width: 14, height: 14, backgroundColor: c, borderRadius: 2, borderWidth: (tempMacdSettings.difColor || '#FCD535') === c ? 2 : 0, borderColor: !isLight ? '#FFF' : '#000', margin: 2 }} />
                                                             </TouchableOpacity>
                                                         ))}
@@ -4119,7 +4189,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                 {/* DEA */}
                                                 <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 0, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: !isLight ? '#2B3139' : '#EAECEF' }}>
-                                                    <TouchableOpacity style={{ width: 90, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempMacdSettings(prev => ({ ...prev, deaEnabled: prev.deaEnabled === false ? true : false }))}>
+                                                    <TouchableOpacity style={{ width: 90, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempMacdSettings(prev => ({ ...prev, deaEnabled: prev.deaEnabled === false ? true : false }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                         <View style={{ width: 20, height: 20, borderRadius: 4, borderWidth: 1, borderColor: tempMacdSettings.deaEnabled !== false ? 'transparent' : '#848E9C', backgroundColor: tempMacdSettings.deaEnabled !== false ? !isLight ? '#EAECEF' : '#1E2329' : 'transparent', alignItems: 'center', justifyContent: 'center', marginRight: 8 }}>
                                                             {tempMacdSettings.deaEnabled !== false && <Text style={{ color: !isLight ? '#1E2329' : '#FFF', fontSize: 12, fontWeight: 'bold' }}>✓</Text>}
                                                         </View>
@@ -4128,7 +4198,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                     <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'center', gap: 6 }}>
                                                         {[1, 2, 3].map(w => (
-                                                            <TouchableOpacity key={w} onPress={() => setTempMacdSettings(prev => ({ ...prev, deaWidth: w }))}>
+                                                            <TouchableOpacity key={w} onPress={() => setTempMacdSettings(prev => ({ ...prev, deaWidth: w }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 4, borderWidth: (tempMacdSettings.deaWidth || 1) === w ? 1.5 : 0, borderColor: tempMacdSettings.deaColor || '#C056B9', backgroundColor: (tempMacdSettings.deaWidth || 1) === w ? `${tempMacdSettings.deaColor || '#C056B9'}20` : 'transparent' }}>
                                                                     <View style={{ width: 12, height: w === 1 ? 1 : w === 2 ? 2 : 3, backgroundColor: (tempMacdSettings.deaWidth || 1) === w ? (tempMacdSettings.deaColor || '#C056B9') : '#848E9C', borderRadius: 1 }} />
                                                                 </View>
@@ -4138,7 +4208,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                     <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
                                                         {['#FCD535', '#C056B9', '#0ECB81', '#00C7D8'].map(c => (
-                                                            <TouchableOpacity key={c} onPress={() => setTempMacdSettings(prev => ({ ...prev, deaColor: c }))}>
+                                                            <TouchableOpacity key={c} onPress={() => setTempMacdSettings(prev => ({ ...prev, deaColor: c }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <View style={{ width: 14, height: 14, backgroundColor: c, borderRadius: 2, borderWidth: (tempMacdSettings.deaColor || '#C056B9') === c ? 2 : 0, borderColor: !isLight ? '#FFF' : '#000', margin: 2 }} />
                                                             </TouchableOpacity>
                                                         ))}
@@ -4147,7 +4217,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                 {/* MACD Header */}
                                                 <View style={{ flexDirection: 'row', paddingHorizontal: 0, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: !isLight ? '#2B3139' : '#EAECEF' }}>
-                                                    <TouchableOpacity style={{ width: 90, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempMacdSettings(prev => ({ ...prev, macdEnabled: prev.macdEnabled === false ? true : false }))}>
+                                                    <TouchableOpacity style={{ width: 90, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempMacdSettings(prev => ({ ...prev, macdEnabled: prev.macdEnabled === false ? true : false }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                         <View style={{ width: 20, height: 20, borderRadius: 4, borderWidth: 1, borderColor: tempMacdSettings.macdEnabled !== false ? 'transparent' : '#848E9C', backgroundColor: tempMacdSettings.macdEnabled !== false ? !isLight ? '#EAECEF' : '#1E2329' : 'transparent', alignItems: 'center', justifyContent: 'center', marginRight: 8 }}>
                                                             {tempMacdSettings.macdEnabled !== false && <Text style={{ color: !isLight ? '#1E2329' : '#FFF', fontSize: 12, fontWeight: 'bold' }}>✓</Text>}
                                                         </View>
@@ -4168,17 +4238,17 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                         <Text style={{ width: 90, color: !isLight ? '#EAECEF' : '#1E2329', fontSize: 13 }}>{opt.label}</Text>
 
                                                         <View style={{ flex: 1, alignItems: 'center', zIndex: 10 - idx }}>
-                                                            <TouchableOpacity onPress={() => setVolDropdown(volDropdown === opt.styleKey ? null : opt.styleKey)} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: !isLight ? ColorPath.bluedark : ColorPath.lightgray4, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6, minWidth: 90, justifyContent: 'space-between' }}>
+                                                            <TouchableOpacity onPress={() => setVolDropdown(volDropdown === opt.styleKey ? null : opt.styleKey)} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: !isLight ? ColorPath.bluedark : ColorPath.lightgray4, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6, minWidth: 90, justifyContent: 'space-between' }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <Text style={{ color: !isLight ? '#EAECEF' : '#1E2329', fontSize: 13 }}>{tempMacdSettings[opt.styleKey] || opt.defaultStyle}</Text>
                                                                 <Text style={{ color: '#848E9C', fontSize: 10, marginLeft: 8 }}>▼</Text>
                                                             </TouchableOpacity>
                                                             {volDropdown === opt.styleKey && (
                                                                 <View style={{ position: 'absolute', top: 38, backgroundColor: !isLight ? '#3B4046' : '#FFFFFF', borderRadius: 6, width: 120, shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 5, elevation: 10, paddingVertical: 6, zIndex: 999 }}>
-                                                                    <TouchableOpacity style={{ paddingVertical: 10, paddingHorizontal: 16, flexDirection: 'row', justifyContent: 'space-between' }} onPress={() => { setTempMacdSettings(p => ({ ...p, [opt.styleKey]: 'Solid' })); setVolDropdown(null); }}>
+                                                                    <TouchableOpacity style={{ paddingVertical: 10, paddingHorizontal: 16, flexDirection: 'row', justifyContent: 'space-between' }} onPress={() => { setTempMacdSettings(p => ({ ...p, [opt.styleKey]: 'Solid' })); setVolDropdown(null); }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                         <Text style={{ color: !isLight ? '#EAECEF' : '#1E2329', fontSize: 14 }}>Solid</Text>
                                                                         {(tempMacdSettings[opt.styleKey] || opt.defaultStyle) === 'Solid' && <Text style={{ color: ColorPath.lightgreen, fontSize: 14, fontWeight: 'bold' }}>✓</Text>}
                                                                     </TouchableOpacity>
-                                                                    <TouchableOpacity style={{ paddingVertical: 10, paddingHorizontal: 16, flexDirection: 'row', justifyContent: 'space-between' }} onPress={() => { setTempMacdSettings(p => ({ ...p, [opt.styleKey]: 'Hollow' })); setVolDropdown(null); }}>
+                                                                    <TouchableOpacity style={{ paddingVertical: 10, paddingHorizontal: 16, flexDirection: 'row', justifyContent: 'space-between' }} onPress={() => { setTempMacdSettings(p => ({ ...p, [opt.styleKey]: 'Hollow' })); setVolDropdown(null); }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                         <Text style={{ color: !isLight ? '#EAECEF' : '#1E2329', fontSize: 14 }}>Hollow</Text>
                                                                         {(tempMacdSettings[opt.styleKey] || opt.defaultStyle) === 'Hollow' && <Text style={{ color: ColorPath.lightgreen, fontSize: 14, fontWeight: 'bold' }}>✓</Text>}
                                                                     </TouchableOpacity>
@@ -4188,7 +4258,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                         <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
                                                             {['#0ECB81', '#F6465D', '#FCD535', '#C056B9'].map(c => (
-                                                                <TouchableOpacity key={c} onPress={() => setTempMacdSettings(prev => ({ ...prev, [opt.colorKey]: c }))}>
+                                                                <TouchableOpacity key={c} onPress={() => setTempMacdSettings(prev => ({ ...prev, [opt.colorKey]: c }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <View style={{ width: 14, height: 14, backgroundColor: c, borderRadius: 2, borderWidth: (tempMacdSettings[opt.colorKey] || opt.defaultColor) === c ? 2 : 0, borderColor: !isLight ? '#FFF' : '#000', margin: 2 }} />
                                                                 </TouchableOpacity>
                                                             ))}
@@ -4213,7 +4283,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                     { label: 'Lower', key: 'lowerValue', widthKey: 'lowerWidth', colorKey: 'lowerColor', enabledKey: 'lowerEnabled', defaultColor: '#848E9C', defaultVal: 30 }
                                                 ].map((opt, i) => (
                                                     <View key={opt.label} style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 0, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: !isLight ? '#2B3139' : '#EAECEF' }}>
-                                                        <TouchableOpacity style={{ width: 90, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempRsiSettings(prev => ({ ...prev, [opt.enabledKey]: prev[opt.enabledKey] === false ? true : false }))}>
+                                                        <TouchableOpacity style={{ width: 90, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempRsiSettings(prev => ({ ...prev, [opt.enabledKey]: prev[opt.enabledKey] === false ? true : false }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                             <View style={{ width: 20, height: 20, borderRadius: 4, borderWidth: 1, borderColor: tempRsiSettings[opt.enabledKey] !== false ? 'transparent' : '#848E9C', backgroundColor: tempRsiSettings[opt.enabledKey] !== false ? !isLight ? '#EAECEF' : '#1E2329' : 'transparent', alignItems: 'center', justifyContent: 'center', marginRight: 8 }}>
                                                                 {tempRsiSettings[opt.enabledKey] !== false && <Text style={{ color: !isLight ? '#1E2329' : '#FFF', fontSize: 12, fontWeight: 'bold' }}>✓</Text>}
                                                             </View>
@@ -4232,7 +4302,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                         <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6 }}>
                                                             {[1, 2, 3].map(w => (
-                                                                <TouchableOpacity key={w} onPress={() => setTempRsiSettings(prev => ({ ...prev, [opt.widthKey]: w }))}>
+                                                                <TouchableOpacity key={w} onPress={() => setTempRsiSettings(prev => ({ ...prev, [opt.widthKey]: w }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 4, borderWidth: (tempRsiSettings[opt.widthKey] || 1) === w ? 1.5 : 0, borderColor: tempRsiSettings[opt.colorKey] || opt.defaultColor, backgroundColor: (tempRsiSettings[opt.widthKey] || 1) === w ? `${tempRsiSettings[opt.colorKey] || opt.defaultColor}20` : 'transparent' }}>
                                                                         <View style={{ width: 12, height: w === 1 ? 1 : w === 2 ? 2 : 3, backgroundColor: (tempRsiSettings[opt.widthKey] || 1) === w ? (tempRsiSettings[opt.colorKey] || opt.defaultColor) : '#848E9C', borderRadius: 1 }} />
                                                                     </View>
@@ -4241,7 +4311,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                         </View>
                                                         <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
                                                             {['#FCD535', '#C056B9', '#0ECB81', '#00C7D8'].map(c => (
-                                                                <TouchableOpacity key={c} onPress={() => setTempRsiSettings(prev => ({ ...prev, [opt.colorKey]: c }))}>
+                                                                <TouchableOpacity key={c} onPress={() => setTempRsiSettings(prev => ({ ...prev, [opt.colorKey]: c }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <View style={{ width: 14, height: 14, backgroundColor: c, borderRadius: 2, borderWidth: (tempRsiSettings[opt.colorKey] || opt.defaultColor) === c ? 2 : 0, borderColor: !isLight ? '#FFF' : '#000', margin: 2 }} />
                                                                 </TouchableOpacity>
                                                             ))}
@@ -4267,7 +4337,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                     <View style={{ flex: 1 }} />
                                                     <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6 }}>
                                                         {[1, 2, 3].map(w => (
-                                                            <TouchableOpacity key={`obvWidth-${w}`} onPress={() => setTempObvSettings(prev => ({ ...prev, obvWidth: w }))}>
+                                                            <TouchableOpacity key={`obvWidth-${w}`} onPress={() => setTempObvSettings(prev => ({ ...prev, obvWidth: w }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 4, borderWidth: (tempObvSettings.obvWidth || 1) === w ? 1.5 : 0, borderColor: tempObvSettings.obvColor || '#FCD535', backgroundColor: (tempObvSettings.obvWidth || 1) === w ? `${tempObvSettings.obvColor || '#FCD535'}20` : 'transparent' }}>
                                                                     <View style={{ width: 12, height: w === 1 ? 1 : w === 2 ? 2 : 3, backgroundColor: (tempObvSettings.obvWidth || 1) === w ? (tempObvSettings.obvColor || '#FCD535') : '#848E9C', borderRadius: 1 }} />
                                                                 </View>
@@ -4276,7 +4346,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                     </View>
                                                     <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
                                                         {['#FCD535', '#C056B9', '#0ECB81', '#00C7D8'].map(c => (
-                                                            <TouchableOpacity key={`obvColor-${c}`} onPress={() => setTempObvSettings(prev => ({ ...prev, obvColor: c }))}>
+                                                            <TouchableOpacity key={`obvColor-${c}`} onPress={() => setTempObvSettings(prev => ({ ...prev, obvColor: c }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <View style={{ width: 14, height: 14, backgroundColor: c, borderRadius: 2, borderWidth: (tempObvSettings.obvColor || '#FCD535') === c ? 2 : 0, borderColor: !isLight ? '#FFF' : '#000', margin: 2 }} />
                                                             </TouchableOpacity>
                                                         ))}
@@ -4289,7 +4359,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                     { label: 'EMA', key: 'emaPeriod', widthKey: 'emaWidth', colorKey: 'emaColor', enabledKey: 'emaEnabled', defaultColor: '#00C7D8', defaultVal: 7 }
                                                 ].map((opt, i) => (
                                                     <View key={opt.label} style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 0, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: !isLight ? '#2B3139' : '#EAECEF' }}>
-                                                        <TouchableOpacity style={{ width: 90, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempObvSettings(prev => ({ ...prev, [opt.enabledKey]: prev[opt.enabledKey] === false ? true : false }))}>
+                                                        <TouchableOpacity style={{ width: 90, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempObvSettings(prev => ({ ...prev, [opt.enabledKey]: prev[opt.enabledKey] === false ? true : false }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                             <View style={{ width: 20, height: 20, borderRadius: 4, borderWidth: 1, borderColor: tempObvSettings[opt.enabledKey] !== false ? 'transparent' : '#848E9C', backgroundColor: tempObvSettings[opt.enabledKey] !== false ? !isLight ? '#EAECEF' : '#1E2329' : 'transparent', alignItems: 'center', justifyContent: 'center', marginRight: 8 }}>
                                                                 {tempObvSettings[opt.enabledKey] !== false && <Text style={{ color: !isLight ? '#1E2329' : '#FFF', fontSize: 12, fontWeight: 'bold' }}>✓</Text>}
                                                             </View>
@@ -4308,7 +4378,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                         <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6 }}>
                                                             {[1, 2, 3].map(w => (
-                                                                <TouchableOpacity key={w} onPress={() => setTempObvSettings(prev => ({ ...prev, [opt.widthKey]: w }))}>
+                                                                <TouchableOpacity key={w} onPress={() => setTempObvSettings(prev => ({ ...prev, [opt.widthKey]: w }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 4, borderWidth: (tempObvSettings[opt.widthKey] || 1) === w ? 1.5 : 0, borderColor: tempObvSettings[opt.colorKey] || opt.defaultColor, backgroundColor: (tempObvSettings[opt.widthKey] || 1) === w ? `${tempObvSettings[opt.colorKey] || opt.defaultColor}20` : 'transparent' }}>
                                                                         <View style={{ width: 12, height: w === 1 ? 1 : w === 2 ? 2 : 3, backgroundColor: (tempObvSettings[opt.widthKey] || 1) === w ? (tempObvSettings[opt.colorKey] || opt.defaultColor) : '#848E9C', borderRadius: 1 }} />
                                                                     </View>
@@ -4317,7 +4387,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                         </View>
                                                         <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
                                                             {['#FCD535', '#C056B9', '#0ECB81', '#00C7D8'].map(c => (
-                                                                <TouchableOpacity key={c} onPress={() => setTempObvSettings(prev => ({ ...prev, [opt.colorKey]: c }))}>
+                                                                <TouchableOpacity key={c} onPress={() => setTempObvSettings(prev => ({ ...prev, [opt.colorKey]: c }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <View style={{ width: 14, height: 14, backgroundColor: c, borderRadius: 2, borderWidth: (tempObvSettings[opt.colorKey] || opt.defaultColor) === c ? 2 : 0, borderColor: !isLight ? '#FFF' : '#000', margin: 2 }} />
                                                                 </TouchableOpacity>
                                                             ))}
@@ -4352,7 +4422,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                     <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6 }}>
                                                         {[1, 2, 3].map(w => (
-                                                            <TouchableOpacity key={`wrWidth-${w}`} onPress={() => setTempWrSettings(prev => ({ ...prev, width: w }))}>
+                                                            <TouchableOpacity key={`wrWidth-${w}`} onPress={() => setTempWrSettings(prev => ({ ...prev, width: w }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 4, borderWidth: (tempWrSettings.width || 1) === w ? 1.5 : 0, borderColor: tempWrSettings.color || '#FCD535', backgroundColor: (tempWrSettings.width || 1) === w ? `${tempWrSettings.color || '#FCD535'}20` : 'transparent' }}>
                                                                     <View style={{ width: 12, height: w === 1 ? 1 : w === 2 ? 2 : 3, backgroundColor: (tempWrSettings.width || 1) === w ? (tempWrSettings.color || '#FCD535') : '#848E9C', borderRadius: 1 }} />
                                                                 </View>
@@ -4361,7 +4431,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                     </View>
                                                     <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
                                                         {['#FCD535', '#C056B9', '#0ECB81', '#00C7D8'].map(c => (
-                                                            <TouchableOpacity key={`wrColor-${c}`} onPress={() => setTempWrSettings(prev => ({ ...prev, color: c }))}>
+                                                            <TouchableOpacity key={`wrColor-${c}`} onPress={() => setTempWrSettings(prev => ({ ...prev, color: c }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <View style={{ width: 14, height: 14, backgroundColor: c, borderRadius: 2, borderWidth: (tempWrSettings.color || '#FCD535') === c ? 2 : 0, borderColor: !isLight ? '#FFF' : '#000', margin: 2 }} />
                                                             </TouchableOpacity>
                                                         ))}
@@ -4423,7 +4493,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                     { label: 'D%', widthKey: 'dWidth', colorKey: 'dColor', enabledKey: 'dEnabled', defaultColor: '#C056B9' }
                                                 ].map((opt) => (
                                                     <View key={opt.label} style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 0, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: !isLight ? '#2B3139' : '#EAECEF' }}>
-                                                        <TouchableOpacity style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempStochRsiSettings(prev => ({ ...prev, [opt.enabledKey]: prev[opt.enabledKey] === false ? true : false }))}>
+                                                        <TouchableOpacity style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempStochRsiSettings(prev => ({ ...prev, [opt.enabledKey]: prev[opt.enabledKey] === false ? true : false }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                             <View style={{ width: 20, height: 20, borderRadius: 4, borderWidth: 1, borderColor: tempStochRsiSettings[opt.enabledKey] !== false ? 'transparent' : '#848E9C', backgroundColor: tempStochRsiSettings[opt.enabledKey] !== false ? !isLight ? '#EAECEF' : '#1E2329' : 'transparent', alignItems: 'center', justifyContent: 'center', marginRight: 8 }}>
                                                                 {tempStochRsiSettings[opt.enabledKey] !== false && <Text style={{ color: !isLight ? '#1E2329' : '#FFF', fontSize: 12, fontWeight: 'bold' }}>✓</Text>}
                                                             </View>
@@ -4432,7 +4502,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                         <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6 }}>
                                                             {[1, 2, 3].map(w => (
-                                                                <TouchableOpacity key={w} onPress={() => setTempStochRsiSettings(prev => ({ ...prev, [opt.widthKey]: w }))}>
+                                                                <TouchableOpacity key={w} onPress={() => setTempStochRsiSettings(prev => ({ ...prev, [opt.widthKey]: w }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 4, borderWidth: (tempStochRsiSettings[opt.widthKey] || 1) === w ? 1.5 : 0, borderColor: tempStochRsiSettings[opt.colorKey] || opt.defaultColor, backgroundColor: (tempStochRsiSettings[opt.widthKey] || 1) === w ? `${tempStochRsiSettings[opt.colorKey] || opt.defaultColor}20` : 'transparent' }}>
                                                                         <View style={{ width: 12, height: w === 1 ? 1 : w === 2 ? 2 : 3, backgroundColor: (tempStochRsiSettings[opt.widthKey] || 1) === w ? (tempStochRsiSettings[opt.colorKey] || opt.defaultColor) : '#848E9C', borderRadius: 1 }} />
                                                                     </View>
@@ -4441,7 +4511,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                         </View>
                                                         <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
                                                             {['#FCD535', '#C056B9', '#0ECB81', '#00C7D8'].map(c => (
-                                                                <TouchableOpacity key={c} onPress={() => setTempStochRsiSettings(prev => ({ ...prev, [opt.colorKey]: c }))}>
+                                                                <TouchableOpacity key={c} onPress={() => setTempStochRsiSettings(prev => ({ ...prev, [opt.colorKey]: c }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <View style={{ width: 14, height: 14, backgroundColor: c, borderRadius: 2, borderWidth: (tempStochRsiSettings[opt.colorKey] || opt.defaultColor) === c ? 2 : 0, borderColor: !isLight ? '#FFF' : '#000', margin: 2 }} />
                                                                 </TouchableOpacity>
                                                             ))}
@@ -4476,7 +4546,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                     <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6 }}>
                                                         {[1, 2, 3].map(w => (
-                                                            <TouchableOpacity key={`atrWidth-${w}`} onPress={() => setTempAtrSettings(prev => ({ ...prev, width: w }))}>
+                                                            <TouchableOpacity key={`atrWidth-${w}`} onPress={() => setTempAtrSettings(prev => ({ ...prev, width: w }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 4, borderWidth: (tempAtrSettings.width || 1) === w ? 1.5 : 0, borderColor: tempAtrSettings.color || '#FCD535', backgroundColor: (tempAtrSettings.width || 1) === w ? `${tempAtrSettings.color || '#FCD535'}20` : 'transparent' }}>
                                                                     <View style={{ width: 12, height: w === 1 ? 1 : w === 2 ? 2 : 3, backgroundColor: (tempAtrSettings.width || 1) === w ? (tempAtrSettings.color || '#FCD535') : '#848E9C', borderRadius: 1 }} />
                                                                 </View>
@@ -4485,7 +4555,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                     </View>
                                                     <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
                                                         {['#FCD535', '#C056B9', '#0ECB81', '#00C7D8'].map(c => (
-                                                            <TouchableOpacity key={`atrColor-${c}`} onPress={() => setTempAtrSettings(prev => ({ ...prev, color: c }))}>
+                                                            <TouchableOpacity key={`atrColor-${c}`} onPress={() => setTempAtrSettings(prev => ({ ...prev, color: c }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <View style={{ width: 14, height: 14, backgroundColor: c, borderRadius: 2, borderWidth: (tempAtrSettings.color || '#FCD535') === c ? 2 : 0, borderColor: !isLight ? '#FFF' : '#000', margin: 2 }} />
                                                             </TouchableOpacity>
                                                         ))}
@@ -4522,7 +4592,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                         <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6 }}>
                                                             {[1, 2, 3].map(w => (
-                                                                <TouchableOpacity key={w} onPress={() => setTempKdjSettings(prev => ({ ...prev, [opt.widthKey]: w }))}>
+                                                                <TouchableOpacity key={w} onPress={() => setTempKdjSettings(prev => ({ ...prev, [opt.widthKey]: w }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 4, borderWidth: (tempKdjSettings[opt.widthKey] || 1) === w ? 1.5 : 0, borderColor: tempKdjSettings[opt.colorKey] || opt.defaultColor, backgroundColor: (tempKdjSettings[opt.widthKey] || 1) === w ? `${tempKdjSettings[opt.colorKey] || opt.defaultColor}20` : 'transparent' }}>
                                                                         <View style={{ width: 12, height: w === 1 ? 1 : w === 2 ? 2 : 3, backgroundColor: (tempKdjSettings[opt.widthKey] || 1) === w ? (tempKdjSettings[opt.colorKey] || opt.defaultColor) : '#848E9C', borderRadius: 1 }} />
                                                                     </View>
@@ -4532,7 +4602,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                         <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
                                                             {['#FCD535', '#C056B9', '#0ECB81', '#00C7D8'].map(c => (
-                                                                <TouchableOpacity key={c} onPress={() => setTempKdjSettings(prev => ({ ...prev, [opt.colorKey]: c }))}>
+                                                                <TouchableOpacity key={c} onPress={() => setTempKdjSettings(prev => ({ ...prev, [opt.colorKey]: c }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <View style={{ width: 14, height: 14, backgroundColor: c, borderRadius: 2, borderWidth: (tempKdjSettings[opt.colorKey] || opt.defaultColor) === c ? 2 : 0, borderColor: !isLight ? '#FFF' : '#000', margin: 2 }} />
                                                                 </TouchableOpacity>
                                                             ))}
@@ -4571,7 +4641,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                         <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'center', gap: 6 }}>
                                                             {[1, 2, 3].map(w => (
-                                                                <TouchableOpacity key={w} onPress={() => setTempSarSettings(prev => ({ ...prev, width: w }))}>
+                                                                <TouchableOpacity key={w} onPress={() => setTempSarSettings(prev => ({ ...prev, width: w }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 4, borderWidth: (tempSarSettings.width || 1) === w ? 1.5 : 0, borderColor: tempSarSettings[opt.colorKey] || opt.defaultColor, backgroundColor: (tempSarSettings.width || 1) === w ? `${tempSarSettings[opt.colorKey] || opt.defaultColor}20` : 'transparent' }}>
                                                                         <View style={{ width: 12, height: w === 1 ? 1 : w === 2 ? 2 : 3, backgroundColor: (tempSarSettings.width || 1) === w ? (tempSarSettings[opt.colorKey] || opt.defaultColor) : '#848E9C', borderRadius: 1 }} />
                                                                     </View>
@@ -4581,7 +4651,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                         <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
                                                             {['#0ECB81', '#F6465D', '#FCD535', '#00C7D8'].map(c => (
-                                                                <TouchableOpacity key={c} onPress={() => setTempSarSettings(prev => ({ ...prev, [opt.colorKey]: c }))}>
+                                                                <TouchableOpacity key={c} onPress={() => setTempSarSettings(prev => ({ ...prev, [opt.colorKey]: c }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <View style={{ width: 14, height: 14, backgroundColor: c, borderRadius: 2, borderWidth: (tempSarSettings[opt.colorKey] || opt.defaultColor) === c ? 2 : 0, borderColor: !isLight ? '#FFF' : '#000', margin: 2 }} />
                                                                 </TouchableOpacity>
                                                             ))}
@@ -4599,17 +4669,17 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 16, zIndex: 10 }}>
                                                     <Text style={{ color: !isLight ? '#EAECEF' : '#1E2329', fontSize: 14, marginTop: 8 }}>Long</Text>
                                                     <View style={{ zIndex: 10 }}>
-                                                        <TouchableOpacity onPress={() => setVolDropdown(volDropdown === 'long' ? null : 'long')} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: !isLight ? ColorPath.bluedark : ColorPath.lightgray4, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6, minWidth: 100, justifyContent: 'space-between' }}>
+                                                        <TouchableOpacity onPress={() => setVolDropdown(volDropdown === 'long' ? null : 'long')} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: !isLight ? ColorPath.bluedark : ColorPath.lightgray4, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6, minWidth: 100, justifyContent: 'space-between' }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                             <Text style={{ color: !isLight ? '#EAECEF' : '#1E2329', fontSize: 13 }}>{tempVolSettings.longStyle || 'Solid'}</Text>
                                                             <Text style={{ color: '#848E9C', fontSize: 10, marginLeft: 8 }}>▼</Text>
                                                         </TouchableOpacity>
                                                         {volDropdown === 'long' && (
                                                             <View style={{ position: 'absolute', top: 40, right: 0, backgroundColor: !isLight ? '#3B4046' : '#FFFFFF', borderRadius: 6, width: 140, shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 5, elevation: 10, paddingVertical: 6, zIndex: 999 }}>
-                                                                <TouchableOpacity style={{ paddingVertical: 12, paddingHorizontal: 16, flexDirection: 'row', justifyContent: 'space-between' }} onPress={() => { setTempVolSettings(p => ({ ...p, longStyle: 'Solid' })); setVolDropdown(null); }}>
+                                                                <TouchableOpacity style={{ paddingVertical: 12, paddingHorizontal: 16, flexDirection: 'row', justifyContent: 'space-between' }} onPress={() => { setTempVolSettings(p => ({ ...p, longStyle: 'Solid' })); setVolDropdown(null); }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <Text style={{ color: !isLight ? '#EAECEF' : '#1E2329', fontSize: 14 }}>Solid</Text>
                                                                     {tempVolSettings.longStyle === 'Solid' && <Text style={{ color: ColorPath.lightgreen, fontSize: 14, fontWeight: 'bold' }}>✓</Text>}
                                                                 </TouchableOpacity>
-                                                                <TouchableOpacity style={{ paddingVertical: 12, paddingHorizontal: 16, flexDirection: 'row', justifyContent: 'space-between' }} onPress={() => { setTempVolSettings(p => ({ ...p, longStyle: 'Hollow' })); setVolDropdown(null); }}>
+                                                                <TouchableOpacity style={{ paddingVertical: 12, paddingHorizontal: 16, flexDirection: 'row', justifyContent: 'space-between' }} onPress={() => { setTempVolSettings(p => ({ ...p, longStyle: 'Hollow' })); setVolDropdown(null); }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <Text style={{ color: !isLight ? '#EAECEF' : '#1E2329', fontSize: 14 }}>Hollow</Text>
                                                                     {tempVolSettings.longStyle === 'Hollow' && <Text style={{ color: ColorPath.lightgreen, fontSize: 14, fontWeight: 'bold' }}>✓</Text>}
                                                                 </TouchableOpacity>
@@ -4620,17 +4690,17 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 24, zIndex: 9 }}>
                                                     <Text style={{ color: !isLight ? '#EAECEF' : '#1E2329', fontSize: 14, marginTop: 8 }}>Short</Text>
                                                     <View style={{ zIndex: 9 }}>
-                                                        <TouchableOpacity onPress={() => setVolDropdown(volDropdown === 'short' ? null : 'short')} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: !isLight ? ColorPath.bluedark : ColorPath.lightgray4, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6, minWidth: 100, justifyContent: 'space-between' }}>
+                                                        <TouchableOpacity onPress={() => setVolDropdown(volDropdown === 'short' ? null : 'short')} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: !isLight ? ColorPath.bluedark : ColorPath.lightgray4, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6, minWidth: 100, justifyContent: 'space-between' }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                             <Text style={{ color: !isLight ? '#EAECEF' : '#1E2329', fontSize: 13 }}>{tempVolSettings.shortStyle || 'Solid'}</Text>
                                                             <Text style={{ color: '#848E9C', fontSize: 10, marginLeft: 8 }}>▼</Text>
                                                         </TouchableOpacity>
                                                         {volDropdown === 'short' && (
                                                             <View style={{ position: 'absolute', top: 40, right: 0, backgroundColor: !isLight ? '#3B4046' : '#FFFFFF', borderRadius: 6, width: 140, shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 5, elevation: 10, paddingVertical: 6, zIndex: 999 }}>
-                                                                <TouchableOpacity style={{ paddingVertical: 12, paddingHorizontal: 16, flexDirection: 'row', justifyContent: 'space-between' }} onPress={() => { setTempVolSettings(p => ({ ...p, shortStyle: 'Solid' })); setVolDropdown(null); }}>
+                                                                <TouchableOpacity style={{ paddingVertical: 12, paddingHorizontal: 16, flexDirection: 'row', justifyContent: 'space-between' }} onPress={() => { setTempVolSettings(p => ({ ...p, shortStyle: 'Solid' })); setVolDropdown(null); }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <Text style={{ color: !isLight ? '#EAECEF' : '#1E2329', fontSize: 14 }}>Solid</Text>
                                                                     {tempVolSettings.shortStyle === 'Solid' && <Text style={{ color: ColorPath.lightgreen, fontSize: 14, fontWeight: 'bold' }}>✓</Text>}
                                                                 </TouchableOpacity>
-                                                                <TouchableOpacity style={{ paddingVertical: 12, paddingHorizontal: 16, flexDirection: 'row', justifyContent: 'space-between' }} onPress={() => { setTempVolSettings(p => ({ ...p, shortStyle: 'Hollow' })); setVolDropdown(null); }}>
+                                                                <TouchableOpacity style={{ paddingVertical: 12, paddingHorizontal: 16, flexDirection: 'row', justifyContent: 'space-between' }} onPress={() => { setTempVolSettings(p => ({ ...p, shortStyle: 'Hollow' })); setVolDropdown(null); }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <Text style={{ color: !isLight ? '#EAECEF' : '#1E2329', fontSize: 14 }}>Hollow</Text>
                                                                     {tempVolSettings.shortStyle === 'Hollow' && <Text style={{ color: ColorPath.lightgreen, fontSize: 14, fontWeight: 'bold' }}>✓</Text>}
                                                                 </TouchableOpacity>
@@ -4648,7 +4718,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                 {/* MAVOL1 */}
                                                 <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 0, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: !isLight ? '#2B3139' : '#EAECEF' }}>
-                                                    <TouchableOpacity style={{ width: 90, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempVolSettings(prev => ({ ...prev, ma1Enabled: prev.ma1Enabled === false ? true : false }))}>
+                                                    <TouchableOpacity style={{ width: 90, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempVolSettings(prev => ({ ...prev, ma1Enabled: prev.ma1Enabled === false ? true : false }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                         <View style={{ width: 20, height: 20, borderRadius: 4, borderWidth: 1, borderColor: tempVolSettings.ma1Enabled !== false ? 'transparent' : '#848E9C', backgroundColor: tempVolSettings.ma1Enabled !== false ? !isLight ? '#EAECEF' : '#1E2329' : 'transparent', alignItems: 'center', justifyContent: 'center', marginRight: 8 }}>
                                                             {tempVolSettings.ma1Enabled !== false && <Text style={{ color: !isLight ? '#1E2329' : '#FFF', fontSize: 12, fontWeight: 'bold' }}>✓</Text>}
                                                         </View>
@@ -4667,7 +4737,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                     <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'center', gap: 6 }}>
                                                         {[1, 2, 3].map(w => (
-                                                            <TouchableOpacity key={w} onPress={() => setTempVolSettings(prev => ({ ...prev, ma1Width: w }))}>
+                                                            <TouchableOpacity key={w} onPress={() => setTempVolSettings(prev => ({ ...prev, ma1Width: w }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 4, borderWidth: (tempVolSettings.ma1Width || 1) === w ? 1.5 : 0, borderColor: tempVolSettings.ma1Color || '#FCD535', backgroundColor: (tempVolSettings.ma1Width || 1) === w ? `${tempVolSettings.ma1Color || '#FCD535'}20` : 'transparent' }}>
                                                                     <View style={{ width: 12, height: w === 1 ? 1 : w === 2 ? 2 : 3, backgroundColor: (tempVolSettings.ma1Width || 1) === w ? (tempVolSettings.ma1Color || '#FCD535') : '#848E9C', borderRadius: 1 }} />
                                                                 </View>
@@ -4677,7 +4747,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                     <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
                                                         {['#FCD535', '#C056B9', '#0ECB81', '#00C7D8'].map(c => (
-                                                            <TouchableOpacity key={c} onPress={() => setTempVolSettings(prev => ({ ...prev, ma1Color: c }))}>
+                                                            <TouchableOpacity key={c} onPress={() => setTempVolSettings(prev => ({ ...prev, ma1Color: c }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <View style={{ width: 14, height: 14, backgroundColor: c, borderRadius: 2, borderWidth: (tempVolSettings.ma1Color || '#FCD535') === c ? 2 : 0, borderColor: !isLight ? '#FFF' : '#000', margin: 2 }} />
                                                             </TouchableOpacity>
                                                         ))}
@@ -4686,7 +4756,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                 {/* MAVOL2 */}
                                                 <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 0, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: !isLight ? '#2B3139' : '#EAECEF' }}>
-                                                    <TouchableOpacity style={{ width: 90, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempVolSettings(prev => ({ ...prev, ma2Enabled: prev.ma2Enabled === false ? true : false }))}>
+                                                    <TouchableOpacity style={{ width: 90, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempVolSettings(prev => ({ ...prev, ma2Enabled: prev.ma2Enabled === false ? true : false }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                         <View style={{ width: 20, height: 20, borderRadius: 4, borderWidth: 1, borderColor: tempVolSettings.ma2Enabled !== false ? 'transparent' : '#848E9C', backgroundColor: tempVolSettings.ma2Enabled !== false ? !isLight ? '#EAECEF' : '#1E2329' : 'transparent', alignItems: 'center', justifyContent: 'center', marginRight: 8 }}>
                                                             {tempVolSettings.ma2Enabled !== false && <Text style={{ color: !isLight ? '#1E2329' : '#FFF', fontSize: 12, fontWeight: 'bold' }}>✓</Text>}
                                                         </View>
@@ -4705,7 +4775,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                     <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'center', gap: 6 }}>
                                                         {[1, 2, 3].map(w => (
-                                                            <TouchableOpacity key={w} onPress={() => setTempVolSettings(prev => ({ ...prev, ma2Width: w }))}>
+                                                            <TouchableOpacity key={w} onPress={() => setTempVolSettings(prev => ({ ...prev, ma2Width: w }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 4, borderWidth: (tempVolSettings.ma2Width || 1) === w ? 1.5 : 0, borderColor: tempVolSettings.ma2Color || '#C056B9', backgroundColor: (tempVolSettings.ma2Width || 1) === w ? `${tempVolSettings.ma2Color || '#C056B9'}20` : 'transparent' }}>
                                                                     <View style={{ width: 12, height: w === 1 ? 1 : w === 2 ? 2 : 3, backgroundColor: (tempVolSettings.ma2Width || 1) === w ? (tempVolSettings.ma2Color || '#C056B9') : '#848E9C', borderRadius: 1 }} />
                                                                 </View>
@@ -4715,7 +4785,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                     <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
                                                         {['#FCD535', '#C056B9', '#0ECB81', '#00C7D8'].map(c => (
-                                                            <TouchableOpacity key={c} onPress={() => setTempVolSettings(prev => ({ ...prev, ma2Color: c }))}>
+                                                            <TouchableOpacity key={c} onPress={() => setTempVolSettings(prev => ({ ...prev, ma2Color: c }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <View style={{ width: 14, height: 14, backgroundColor: c, borderRadius: 2, borderWidth: (tempVolSettings.ma2Color || '#C056B9') === c ? 2 : 0, borderColor: !isLight ? '#FFF' : '#000', margin: 2 }} />
                                                             </TouchableOpacity>
                                                         ))}
@@ -4738,7 +4808,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                     <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6 }}>
                                                         {[1, 2, 3].map(w => (
-                                                            <TouchableOpacity key={`avlWidth-${w}`} onPress={() => setTempAvlSettings(prev => ({ ...prev, width: w }))}>
+                                                            <TouchableOpacity key={`avlWidth-${w}`} onPress={() => setTempAvlSettings(prev => ({ ...prev, width: w }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 4, borderWidth: (tempAvlSettings.width || 1) === w ? 1.5 : 0, borderColor: tempAvlSettings.color || '#FF9800', backgroundColor: (tempAvlSettings.width || 1) === w ? `${tempAvlSettings.color || '#FF9800'}20` : 'transparent' }}>
                                                                     <View style={{ width: 12, height: w === 1 ? 1 : w === 2 ? 2 : 3, backgroundColor: (tempAvlSettings.width || 1) === w ? (tempAvlSettings.color || '#FF9800') : '#848E9C', borderRadius: 1 }} />
                                                                 </View>
@@ -4747,7 +4817,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                     </View>
                                                     <View style={{ width: 90, flexDirection: 'row', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
                                                         {['#FCD535', '#C056B9', '#0ECB81', '#00C7D8'].map(c => (
-                                                            <TouchableOpacity key={`avlColor-${c}`} onPress={() => setTempAvlSettings(prev => ({ ...prev, color: c }))}>
+                                                            <TouchableOpacity key={`avlColor-${c}`} onPress={() => setTempAvlSettings(prev => ({ ...prev, color: c }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                 <View style={{ width: 14, height: 14, backgroundColor: c, borderRadius: 2, borderWidth: (tempAvlSettings.color || '#FF9800') === c ? 2 : 0, borderColor: !isLight ? '#FFF' : '#000', margin: 2 }} />
                                                             </TouchableOpacity>
                                                         ))}
@@ -4792,7 +4862,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
 
                                                         <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'center', gap: 6 }}>
                                                             {[1, 2, 3].map(w => (
-                                                                <TouchableOpacity key={w} onPress={() => setTempSuperSettings(prev => ({ ...prev, [opt.widthKey]: w }))}>
+                                                                <TouchableOpacity key={w} onPress={() => setTempSuperSettings(prev => ({ ...prev, [opt.widthKey]: w }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                                     <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 4, borderWidth: (tempSuperSettings[opt.widthKey] || 2) === w ? 1.5 : 0, borderColor: tempSuperSettings[opt.colorKey] || opt.defaultColor, backgroundColor: (tempSuperSettings[opt.widthKey] || 2) === w ? `${tempSuperSettings[opt.colorKey] || opt.defaultColor}20` : 'transparent' }}>
                                                                         <View style={{ width: 12, height: w === 1 ? 1 : w === 2 ? 2 : 3, backgroundColor: (tempSuperSettings[opt.widthKey] || 2) === w ? (tempSuperSettings[opt.colorKey] || opt.defaultColor) : '#848E9C', borderRadius: 1 }} />
                                                                     </View>
@@ -4803,13 +4873,13 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                                 ))}
 
                                                 <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 0, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: !isLight ? '#2B3139' : '#EAECEF', gap: 16 }}>
-                                                    <TouchableOpacity style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempSuperSettings(prev => ({ ...prev, upEnabled: !prev.upEnabled }))}>
+                                                    <TouchableOpacity style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempSuperSettings(prev => ({ ...prev, upEnabled: !prev.upEnabled }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                         <View style={{ width: 18, height: 18, borderRadius: 9, borderWidth: 1, borderColor: tempSuperSettings.upEnabled ? 'transparent' : '#848E9C', backgroundColor: tempSuperSettings.upEnabled ? ColorPath.lightgreen : 'transparent', alignItems: 'center', justifyContent: 'center', marginRight: 8 }}>
                                                             {tempSuperSettings.upEnabled && <Text style={{ color: '#000', fontSize: 10, fontWeight: 'bold' }}>✓</Text>}
                                                         </View>
                                                         <Text style={{ color: !isLight ? '#EAECEF' : '#1E2329', fontSize: 12 }}>Up Trend Background</Text>
                                                     </TouchableOpacity>
-                                                    <TouchableOpacity style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempSuperSettings(prev => ({ ...prev, downEnabled: !prev.downEnabled }))}>
+                                                    <TouchableOpacity style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }} onPress={() => setTempSuperSettings(prev => ({ ...prev, downEnabled: !prev.downEnabled }))} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                                         <View style={{ width: 18, height: 18, borderRadius: 9, borderWidth: 1, borderColor: tempSuperSettings.downEnabled ? 'transparent' : '#848E9C', backgroundColor: tempSuperSettings.downEnabled ? ColorPath.lightgreen : 'transparent', alignItems: 'center', justifyContent: 'center', marginRight: 8 }}>
                                                             {tempSuperSettings.downEnabled && <Text style={{ color: '#000', fontSize: 10, fontWeight: 'bold' }}>✓</Text>}
                                                         </View>
@@ -4838,7 +4908,8 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                         else if (selectedSubIndicator === 'WR') setTempWrSettings({ period: 14, width: 1, color: '#FCD535' });
                                         else if (selectedSubIndicator === 'StochRSI') setTempStochRsiSettings({ lengthRSI: 14, lengthStoch: 14, smoothK: 3, smoothD: 3, kEnabled: true, kWidth: 1, kColor: '#FCD535', dEnabled: true, dWidth: 1, dColor: '#C056B9' });
                                         else if (selectedSubIndicator === 'ATR') setTempAtrSettings({ period: 14, width: 1, color: '#FCD535' });
-                                    }}>
+                                    }}
+                                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                         <Text style={{ color: !isLight ? '#EAECEF' : '#1E2329', fontWeight: 'bold', fontSize: 15 }}>Reset</Text>
                                     </TouchableOpacity>
                                     <TouchableOpacity style={{ flex: 1, backgroundColor: ColorPath.lightgreen, padding: 14, borderRadius: 6, alignItems: 'center', marginLeft: 8 }} onPress={() => {
@@ -4857,7 +4928,8 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                         else if (selectedSubIndicator === 'StochRSI') setStochRsiSettings(tempStochRsiSettings);
                                         else if (selectedSubIndicator === 'ATR') setAtrSettings(tempAtrSettings);
                                         setSubSettingsVisible(false);
-                                    }}>
+                                    }}
+                                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                         <Text style={{ color: '#000000', fontWeight: 'bold', fontSize: 15 }}>Confirm</Text>
                                     </TouchableOpacity>
                                 </View>
@@ -4880,7 +4952,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                 <TouchableOpacity
                                     style={{ flex: 1, backgroundColor: !isLight ? Colors.surface : '#F5F5F5', padding: 12, borderRadius: 6, alignItems: 'center', marginRight: 8 }}
                                     onPress={() => { setPickerMode('date'); setShowPicker(true); }}
-                                >
+                                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                     <Text style={{ color: dynamicTextPrimary }}>
                                         {selectedGotoDate.toISOString().split('T')[0]}
                                     </Text>
@@ -4888,7 +4960,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                 <TouchableOpacity
                                     style={{ flex: 1, backgroundColor: 'transparent', borderColor: dynamicTextPrimary, borderWidth: 1, padding: 12, borderRadius: 6, alignItems: 'center', marginLeft: 8 }}
                                     onPress={() => { setPickerMode('time'); setShowPicker(true); }}
-                                >
+                                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                     <Text style={{ color: dynamicTextPrimary }}>
                                         {selectedGotoDate.toTimeString().split(' ')[0]}
                                     </Text>
@@ -4899,7 +4971,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                 <TouchableOpacity
                                     style={{ flex: 1, backgroundColor: !isLight ? Colors.surface : '#F5F5F5', padding: 14, borderRadius: 6, alignItems: 'center', marginRight: 8 }}
                                     onPress={() => setSelectedGotoDate(new Date())}
-                                >
+                                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                     <Text style={{ color: dynamicTextPrimary, fontWeight: 'bold' }}>Reset</Text>
                                 </TouchableOpacity>
                                 <TouchableOpacity
@@ -4913,7 +4985,7 @@ const BinanceChart = ({ navigation, route, initialSymbol = 'BTCUSDT', embedMode 
                                             }));
                                         }
                                     }}
-                                >
+                                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                                     <Text style={{ color: '#000000', fontWeight: 'bold' }}>Confirm</Text>
                                 </TouchableOpacity>
                             </View>

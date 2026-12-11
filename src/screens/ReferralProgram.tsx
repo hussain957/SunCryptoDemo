@@ -176,7 +176,8 @@ export default function ReferralProgram({ navigation }: any) {
                 key={tab}
                 style={[styles.pillBtn, isActive && styles.pillBtnActive]}
                 activeOpacity={0.7}
-                onPress={() => setActiveTab(tab)}>
+                onPress={() => setActiveTab(tab)}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={[styles.pillText, isActive && styles.pillTextActive]}>
                   {tab}
                 </Text>
@@ -208,7 +209,8 @@ export default function ReferralProgram({ navigation }: any) {
                 <TouchableOpacity
                   style={styles.copyBtn}
                   activeOpacity={0.8}
-                  onPress={handleCopy}>
+                  onPress={handleCopy}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   {copied ? (
                     <Check size={14} color="#FFFFFF" strokeWidth={2.5} />
                   ) : (
@@ -223,13 +225,15 @@ export default function ReferralProgram({ navigation }: any) {
                   <TouchableOpacity
                     style={styles.shareBtn}
                     activeOpacity={0.7}
-                    onPress={() => handleShare('whatsapp')}>
+                    onPress={() => handleShare('whatsapp')}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.shareBtnText}>WhatsApp</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.shareBtn}
                     activeOpacity={0.7}
-                    onPress={() => handleShare('telegram')}>
+                    onPress={() => handleShare('telegram')}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.shareBtnText}>Telegram</Text>
                   </TouchableOpacity>
                 </View>
@@ -237,13 +241,15 @@ export default function ReferralProgram({ navigation }: any) {
                   <TouchableOpacity
                     style={styles.shareBtn}
                     activeOpacity={0.7}
-                    onPress={() => handleShare('x')}>
+                    onPress={() => handleShare('x')}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.shareBtnText}>X</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.shareBtn}
                     activeOpacity={0.7}
-                    onPress={() => handleShare()}>
+                    onPress={() => handleShare()}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.shareBtnText}>More ↗</Text>
                   </TouchableOpacity>
                 </View>
@@ -280,13 +286,13 @@ export default function ReferralProgram({ navigation }: any) {
                 />
 
                 <View style={styles.ticksRow}>
-                  <TouchableOpacity onPress={() => setFriendsCount(1)}>
+                  <TouchableOpacity onPress={() => setFriendsCount(1)} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.tickText}>1</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity onPress={() => setFriendsCount(25)}>
+                  <TouchableOpacity onPress={() => setFriendsCount(25)} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.tickText}>25</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity onPress={() => setFriendsCount(50)}>
+                  <TouchableOpacity onPress={() => setFriendsCount(50)} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.tickText}>50</Text>
                   </TouchableOpacity>
                 </View>
@@ -309,13 +315,13 @@ export default function ReferralProgram({ navigation }: any) {
                 />
 
                 <View style={styles.ticksRow}>
-                  <TouchableOpacity onPress={() => setVolIndex(1)}>
+                  <TouchableOpacity onPress={() => setVolIndex(1)} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.tickText}>₹1L</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity onPress={() => setVolIndex(50)}>
+                  <TouchableOpacity onPress={() => setVolIndex(50)} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.tickText}>₹31L</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity onPress={() => setVolIndex(100)}>
+                  <TouchableOpacity onPress={() => setVolIndex(100)} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.tickText}>₹10Cr</Text>
                   </TouchableOpacity>
                 </View>
@@ -500,7 +506,8 @@ export default function ReferralProgram({ navigation }: any) {
                     key={p}
                     style={[styles.periodBtn, isSelected && styles.periodBtnActive]}
                     activeOpacity={0.7}
-                    onPress={() => setLbPeriod(p)}>
+                    onPress={() => setLbPeriod(p)}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={[styles.periodText, isSelected && styles.periodTextActive]}>
                       {p}
                     </Text>

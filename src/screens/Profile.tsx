@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -6,11 +6,24 @@ import {
   ScrollView,
   TouchableOpacity,
   StatusBar,
+  Modal,
+  ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import Svg, { Defs, LinearGradient, Stop, Rect, Line } from 'react-native-svg';
 import { useTheme } from '../theme/ThemeContext';
 import { useAuth } from '../context/AuthContext';
+import AuthToast, { ToastVariant } from '../components/AuthToast';
+import ApiResponseHandler from '../components/ApiResponseHandler';
+import {
+  AUTH_STORAGE_KEYS,
+  getDevicePayload,
+  getProfileUser,
+  logoutUser,
+  parseGatewayError,
+  UserProfileData,
+} from '../services/authApiService';
 import {
   ArrowLeft,
   ChevronRight,
@@ -48,18 +61,185 @@ const VIP_LINES = Array.from({ length: 30 }, (_, i) => ({
 export default function Profile({ navigation }: any) {
   const { isDark, colors, toggleTheme } = useTheme();
   const insets = useSafeAreaInsets();
-  const { user, logout } = useAuth();
+  const { user, token, profileData, updateProfileFromApi, logout } = useAuth();
 
   const [accountMode, setAccountMode] = useState<'REAL' | 'DEMO'>('REAL');
   const [layoutMode, setLayoutMode] = useState<'Simple' | 'Pro'>('Pro');
+  const [profile, setProfile] = useState<UserProfileData | null>(profileData);
+  const [showSignOutModal, setShowSignOutModal] = useState(false);
+  const [loggingOutMode, setLoggingOutMode] = useState<'single' | 'all' | null>(null);
+  const isFetchingProfileRef = useRef(false);
+
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastVariant, setToastVariant] = useState<ToastVariant>('error');
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = useCallback((msg: string, variant: ToastVariant = 'error') => {
+    setToastMsg(msg);
+    setToastVariant(variant);
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = setTimeout(() => {
+      setToastMsg(null);
+    }, 3500);
+  }, []);
+
+  const fetchUserProfile = useCallback(async () => {
+    if (isFetchingProfileRef.current) return;
+    isFetchingProfileRef.current = true;
+
+    try {
+      const activeToken =
+        token || (await AsyncStorage.getItem(AUTH_STORAGE_KEYS.TOKEN));
+
+      if (!activeToken) {
+        return;
+      }
+
+      const res = await getProfileUser(activeToken);
+
+      if (res?.data) {
+        setProfile(res.data);
+        await updateProfileFromApi(res.data);
+      }
+    } catch (error: any) {
+      const parsed = parseGatewayError(error);
+      if (parsed.isAuthExpired || parsed.httpStatus === 401) {
+        const expiredMsg = parsed.message || 'Session expired, please login again';
+        await logout();
+        navigation.reset({
+          index: 1,
+          routes: [
+            { name: 'Welcome' },
+            {
+              name: 'Login',
+              params: {
+                initialMessage: expiredMsg,
+                initialMessageVariant: 'error',
+              },
+            },
+          ],
+        });
+        return;
+      }
+
+      if (parsed.httpStatus === 403) {
+        showToast(
+          parsed.message || 'Your account has been suspended. Please contact support.',
+          'error',
+        );
+        return;
+      }
+
+      if (parsed.isNetworkError || parsed.httpStatus === 400 || parsed.httpStatus === 500) {
+        ApiResponseHandler({
+          error,
+          navigation,
+          showToast: (msg) => showToast(msg, 'error'),
+        });
+      } else {
+        showToast(parsed.message, 'error');
+      }
+    } finally {
+      isFetchingProfileRef.current = false;
+    }
+  }, [token, updateProfileFromApi, logout, navigation, showToast]);
+
+  useEffect(() => {
+    fetchUserProfile();
+    const unsub = navigation?.addListener?.('focus', () => {
+      fetchUserProfile();
+    });
+    return () => {
+      if (typeof unsub === 'function') unsub();
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, [fetchUserProfile, navigation]);
 
   const styles = React.useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const iconColor = colors.text1 || (isDark ? '#F0F2F5' : '#16171B');
   const iconSize = 20;
 
   const handleSignOut = () => {
-    logout();
-    navigation.goBack();
+    setShowSignOutModal(true);
+  };
+
+  const performLogout = async (allDevices: boolean) => {
+    if (loggingOutMode) return;
+
+    try {
+      setLoggingOutMode(allDevices ? 'all' : 'single');
+      const activeToken =
+        token || (await AsyncStorage.getItem(AUTH_STORAGE_KEYS.TOKEN));
+
+      let exitMessage = 'Signed out';
+      let exitVariant: ToastVariant = 'success';
+
+      if (activeToken) {
+        const devicePayload = getDevicePayload();
+        const res = await logoutUser(
+          {
+            all_devices: allDevices,
+            device_type: devicePayload.device_type,
+            device_info: devicePayload.device_info,
+          },
+          activeToken,
+        );
+        exitMessage =
+          res?.message ||
+          (allDevices ? 'Logged out from all devices' : 'Logged out successfully');
+      }
+
+      await logout();
+      setShowSignOutModal(false);
+      navigation.reset({
+        index: 1,
+        routes: [
+          { name: 'Welcome' },
+          {
+            name: 'Login',
+            params: {
+              initialMessage: exitMessage,
+              initialMessageVariant: exitVariant,
+            },
+          },
+        ],
+      });
+    } catch (error: any) {
+      const parsed = parseGatewayError(error);
+      if (parsed.isAuthExpired || parsed.httpStatus === 401) {
+        const expiredMsg = parsed.message || 'Session expired, please login again';
+        await logout();
+        setShowSignOutModal(false);
+        navigation.reset({
+          index: 1,
+          routes: [
+            { name: 'Welcome' },
+            {
+              name: 'Login',
+              params: {
+                initialMessage: expiredMsg,
+                initialMessageVariant: 'error',
+              },
+            },
+          ],
+        });
+        return;
+      }
+
+      if (parsed.isNetworkError || parsed.httpStatus === 400 || parsed.httpStatus === 500) {
+        ApiResponseHandler({
+          error,
+          navigation,
+          showToast: (msg) => showToast(msg, 'error'),
+        });
+      } else {
+        showToast(parsed.message, 'error');
+      }
+    } finally {
+      setLoggingOutMode(null);
+    }
   };
 
   return (
@@ -68,6 +248,7 @@ export default function Profile({ navigation }: any) {
         barStyle={isDark ? 'light-content' : 'dark-content'}
         {...({ backgroundColor: colors.bg0 || '#0D0E10' } as any)}
       />
+      <AuthToast message={toastMsg} variant={toastVariant} />
 
       {/* Top Header */}
       <View style={styles.header}>
@@ -102,10 +283,16 @@ export default function Profile({ navigation }: any) {
             <Text style={styles.avatarText}>{user.initials || 'TR'}</Text>
           </View>
           <View style={styles.userMeta}>
-            <Text style={styles.userName}>My profile</Text>
-            <Text style={styles.userSub}>
-              {user.email || 'trader@email.com'} · UID {user.uid || '391790'}
+            <Text style={styles.userName}>
+              {profile?.name || (user.name && user.name !== 'Trader' ? user.name : 'My profile')}
             </Text>
+            <Text style={styles.userSub}>
+              {profile?.email || user.email || 'trader@email.com'} · UID{' '}
+              {profile?.user_id || user.uid || '391790'}
+            </Text>
+            {!!profile?.mobile && (
+              <Text style={styles.userSub}>{profile.mobile}</Text>
+            )}
           </View>
         </View>
 
@@ -162,7 +349,8 @@ export default function Profile({ navigation }: any) {
             <View style={styles.segmentContainer}>
               <TouchableOpacity
                 style={[styles.segmentBtn, accountMode === 'REAL' && styles.segmentBtnActive]}
-                onPress={() => setAccountMode('REAL')}>
+                onPress={() => setAccountMode('REAL')}
+                hitSlop={{ top: 12, bottom: 12, left: 3, right: 3 }}>
                 <Text
                   style={[
                     styles.segmentBtnText,
@@ -173,7 +361,8 @@ export default function Profile({ navigation }: any) {
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.segmentBtn, accountMode === 'DEMO' && styles.segmentBtnActive]}
-                onPress={() => setAccountMode('DEMO')}>
+                onPress={() => setAccountMode('DEMO')}
+                hitSlop={{ top: 12, bottom: 12, left: 3, right: 3 }}>
                 <Text
                   style={[
                     styles.segmentBtnText,
@@ -196,7 +385,8 @@ export default function Profile({ navigation }: any) {
             <View style={styles.segmentContainer}>
               <TouchableOpacity
                 style={[styles.segmentBtn, layoutMode === 'Simple' && styles.segmentBtnActive]}
-                onPress={() => setLayoutMode('Simple')}>
+                onPress={() => setLayoutMode('Simple')}
+                hitSlop={{ top: 12, bottom: 12, left: 3, right: 3 }}>
                 <Text
                   style={[
                     styles.segmentBtnText,
@@ -207,7 +397,8 @@ export default function Profile({ navigation }: any) {
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.segmentBtn, layoutMode === 'Pro' && styles.segmentBtnActive]}
-                onPress={() => setLayoutMode('Pro')}>
+                onPress={() => setLayoutMode('Pro')}
+                hitSlop={{ top: 12, bottom: 12, left: 3, right: 3 }}>
                 <Text
                   style={[
                     styles.segmentBtnText,
@@ -226,7 +417,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('TradingLimits')}>
+            onPress={() => navigation.navigate('TradingLimits')}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <Shield size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -242,7 +434,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Tax & TDS' })}>
+            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Tax & TDS' })}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <FileText size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -258,7 +451,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('Quests')}>
+            onPress={() => navigation.navigate('Quests')}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <Target size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -274,7 +468,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('Verification')}>
+            onPress={() => navigation.navigate('Verification')}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <BadgeCheck size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -282,7 +477,17 @@ export default function Profile({ navigation }: any) {
               <Text style={styles.itemTitle}>Verification (KYC)</Text>
             </View>
             <View style={styles.unverifiedBadge}>
-              <Text style={styles.unverifiedBadgeText}>UNVERIFIED</Text>
+              <Text style={styles.unverifiedBadgeText}>
+                {profile?.kyc_status === 'approved'
+                  ? 'VERIFIED'
+                  : profile?.kyc_status === 'pending'
+                    ? 'PENDING'
+                    : profile?.kyc_status === 'rejected'
+                      ? 'REJECTED'
+                      : profile?.kyc_status === 'resubmission_required'
+                        ? 'RESUBMIT'
+                        : 'UNVERIFIED'}
+              </Text>
             </View>
             <ChevronRight size={18} color={colors.text3 || '#71747A'} style={{ marginLeft: 6 }} />
           </TouchableOpacity>
@@ -294,7 +499,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Overview' })}>
+            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Overview' })}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <LayoutDashboard size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -310,7 +516,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('Wallet')}>
+            onPress={() => navigation.navigate('Wallet')}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <Wallet size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -326,7 +533,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Positions' })}>
+            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Positions' })}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <Zap size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -342,7 +550,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Sub accounts' })}>
+            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Sub accounts' })}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <Users size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -358,7 +567,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('Wallet')}>
+            onPress={() => navigation.navigate('Wallet')}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <TrendingUp size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -374,7 +584,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Trading bots' })}>
+            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Trading bots' })}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <Bot size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -392,7 +603,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Profile' })}>
+            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Profile' })}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <User size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -408,7 +620,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Preferences' })}>
+            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Preferences' })}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <SlidersHorizontal size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -424,7 +637,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Security' })}>
+            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Security' })}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <Shield size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -440,7 +654,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('ApiKeyScreen')}>
+            onPress={() => navigation.navigate('ApiKeyScreen')}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <Terminal size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -456,7 +671,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Transaction logs' })}>
+            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Transaction logs' })}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <FileText size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -474,7 +690,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Tax & TDS' })}>
+            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Tax & TDS' })}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <Receipt size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -490,7 +707,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'FIU compliance' })}>
+            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'FIU compliance' })}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <Landmark size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -506,7 +724,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Proof of reserves' })}>
+            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Proof of reserves' })}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <Scale size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -522,7 +741,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Responsible trading' })}>
+            onPress={() => navigation.navigate('AccountCenter', { initialTab: 'Responsible trading' })}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <HeartHandshake size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -540,7 +760,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('ReferralProgram')}>
+            onPress={() => navigation.navigate('ReferralProgram')}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <Users size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -556,7 +777,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => navigation.navigate('SettingsScreen')}>
+            onPress={() => navigation.navigate('SettingsScreen')}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <Settings size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -571,7 +793,8 @@ export default function Profile({ navigation }: any) {
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.7}
-            onPress={() => { }}>
+            onPress={() => navigation.navigate('SupportScreen')}
+            hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
             <View style={styles.iconBox}>
               <LifeBuoy size={iconSize} color={iconColor} strokeWidth={1.8} />
             </View>
@@ -613,7 +836,8 @@ export default function Profile({ navigation }: any) {
             <TouchableOpacity
               style={[styles.themeOptionBtn, !isDark && styles.themeOptionBtnActive]}
               activeOpacity={0.8}
-              onPress={() => isDark && toggleTheme()}>
+              onPress={() => isDark && toggleTheme()}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Sun
                 size={15}
                 color={!isDark ? '#F5A524' : (colors.text3 || '#71747A')}
@@ -631,7 +855,8 @@ export default function Profile({ navigation }: any) {
             <TouchableOpacity
               style={[styles.themeOptionBtn, isDark && styles.themeOptionBtnActive]}
               activeOpacity={0.8}
-              onPress={() => !isDark && toggleTheme()}>
+              onPress={() => !isDark && toggleTheme()}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Moon
                 size={15}
                 color={isDark ? '#3E63DD' : (colors.text3 || '#71747A')}
@@ -652,7 +877,8 @@ export default function Profile({ navigation }: any) {
         <TouchableOpacity
           style={styles.signOutBtnCard}
           activeOpacity={0.8}
-          onPress={handleSignOut}>
+          onPress={handleSignOut}
+          hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
           <View style={styles.signOutIconBox}>
             <LogOut size={18} color="#F43F5E" strokeWidth={2} />
           </View>
@@ -660,10 +886,65 @@ export default function Profile({ navigation }: any) {
         </TouchableOpacity>
 
         {/* Opinion Link */}
-        <TouchableOpacity style={styles.opinionLink} activeOpacity={0.7}>
+        <TouchableOpacity style={styles.opinionLink} activeOpacity={0.7} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
           <Text style={styles.opinionLinkText}>Suggest a feature or share your opinion</Text>
         </TouchableOpacity>
       </ScrollView>
+
+      <Modal
+        visible={showSignOutModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!loggingOutMode) setShowSignOutModal(false);
+        }}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalIconCircle}>
+              <LogOut size={22} color="#F43F5E" strokeWidth={2.2} />
+            </View>
+            <Text style={styles.modalTitle}>Sign out</Text>
+            <Text style={styles.modalDesc}>
+              Choose whether to log out only from this device or end all active sessions across your devices.
+            </Text>
+
+            <TouchableOpacity
+              style={styles.logoutSingleBtn}
+              activeOpacity={0.85}
+              disabled={Boolean(loggingOutMode)}
+              onPress={() => performLogout(false)}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+              {loggingOutMode === 'single' ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Text style={styles.logoutSingleText}>Log out this device</Text>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.logoutAllBtn}
+              activeOpacity={0.85}
+              disabled={Boolean(loggingOutMode)}
+              onPress={() => performLogout(true)}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+              {loggingOutMode === 'all' ? (
+                <ActivityIndicator size="small" color="#F43F5E" />
+              ) : (
+                <Text style={styles.logoutAllText}>Log out all devices</Text>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.logoutCancelBtn}
+              activeOpacity={0.75}
+              disabled={Boolean(loggingOutMode)}
+              onPress={() => setShowSignOutModal(false)}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+              <Text style={styles.logoutCancelText}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -1016,5 +1297,83 @@ const createStyles = (colors: any, isDark: boolean) =>
     opinionLinkText: {
       color: colors.text3 || '#71747A',
       fontSize: 12,
+    },
+    modalBackdrop: {
+      flex: 1,
+      backgroundColor: 'rgba(0, 0, 0, 0.72)',
+      justifyContent: 'center',
+      paddingHorizontal: 22,
+    },
+    modalCard: {
+      backgroundColor: colors.bg1 || '#16171C',
+      borderRadius: 18,
+      borderWidth: 1,
+      borderColor: colors.borderDefault || 'rgba(255, 255, 255, 0.08)',
+      padding: 20,
+      alignItems: 'center',
+    },
+    modalIconCircle: {
+      width: 48,
+      height: 48,
+      borderRadius: 24,
+      backgroundColor: 'rgba(244, 63, 94, 0.14)',
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginBottom: 12,
+    },
+    modalTitle: {
+      color: colors.text1 || '#FFFFFF',
+      fontSize: 18,
+      fontWeight: '800',
+      marginBottom: 6,
+    },
+    modalDesc: {
+      color: colors.text2 || '#A1A5B0',
+      fontSize: 13,
+      lineHeight: 19,
+      textAlign: 'center',
+      marginBottom: 18,
+    },
+    logoutSingleBtn: {
+      width: '100%',
+      height: 46,
+      borderRadius: 12,
+      backgroundColor: '#F43F5E',
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginBottom: 10,
+    },
+    logoutSingleText: {
+      color: '#FFFFFF',
+      fontSize: 14,
+      fontWeight: '700',
+    },
+    logoutAllBtn: {
+      width: '100%',
+      height: 46,
+      borderRadius: 12,
+      backgroundColor: 'rgba(244, 63, 94, 0.1)',
+      borderWidth: 1,
+      borderColor: 'rgba(244, 63, 94, 0.35)',
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginBottom: 10,
+    },
+    logoutAllText: {
+      color: '#F43F5E',
+      fontSize: 14,
+      fontWeight: '700',
+    },
+    logoutCancelBtn: {
+      width: '100%',
+      height: 42,
+      borderRadius: 12,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    logoutCancelText: {
+      color: colors.text2 || '#A1A5B0',
+      fontSize: 14,
+      fontWeight: '600',
     },
   });

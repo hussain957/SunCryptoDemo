@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -9,14 +9,46 @@ import {
   StatusBar,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../theme/ThemeContext';
+import { useAuth } from '../context/AuthContext';
+import WithdrawalLockModal from '../components/WithdrawalLockModal';
+import {
+  AUTH_STORAGE_KEYS,
+  getProfileUser,
+  isWithdrawLockActive,
+} from '../services/authApiService';
 import { ArrowLeft, Check, ChevronDown } from 'lucide-react-native';
 
 export default function Withdraw({ navigation }: any) {
   const { colors, isDark } = useTheme();
+  const { token, withdrawLockedUntil, updateProfileFromApi } = useAuth();
   const insets = useSafeAreaInsets();
 
   const [amount, setAmount] = useState('');
+  const [lockModalDismissed, setLockModalDismissed] = useState(false);
+
+  const isLocked = isWithdrawLockActive(withdrawLockedUntil);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const activeToken =
+          token || (await AsyncStorage.getItem(AUTH_STORAGE_KEYS.TOKEN));
+        if (!activeToken || !active) return;
+        const res = await getProfileUser(activeToken);
+        if (active && res?.data) {
+          await updateProfileFromApi(res.data);
+        }
+      } catch {
+        // Non-fatal
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [token, updateProfileFromApi]);
 
   const styles = React.useMemo(() => createStyles(colors, isDark), [colors, isDark]);
 
@@ -102,7 +134,8 @@ export default function Withdraw({ navigation }: any) {
           <TouchableOpacity
             style={styles.kycBtn}
             activeOpacity={0.85}
-            onPress={() => navigation?.navigate?.('Verification')}>
+            onPress={() => navigation?.navigate?.('Verification')}
+            hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
             <Text style={styles.kycBtnText}>Complete KYC (2 min) · +₹100 rebate</Text>
           </TouchableOpacity>
         </View>
@@ -110,7 +143,7 @@ export default function Withdraw({ navigation }: any) {
         {/* FROM Field */}
         <View style={styles.fieldGroup}>
           <Text style={styles.fieldLabel}>From</Text>
-          <TouchableOpacity style={styles.selectBox} activeOpacity={0.7}>
+          <TouchableOpacity style={styles.selectBox} activeOpacity={0.7} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
             <Text style={styles.selectText}>Main account · ₹31,40,250 available</Text>
             <ChevronDown size={18} color={isDark ? '#A2A6B0' : '#555A65'} />
           </TouchableOpacity>
@@ -119,7 +152,7 @@ export default function Withdraw({ navigation }: any) {
         {/* TO Field */}
         <View style={styles.fieldGroup}>
           <Text style={styles.fieldLabel}>To</Text>
-          <TouchableOpacity style={styles.selectBox} activeOpacity={0.7}>
+          <TouchableOpacity style={styles.selectBox} activeOpacity={0.7} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
             <Text style={styles.selectText}>HDFC Bank ••4321</Text>
             <ChevronDown size={18} color={isDark ? '#A2A6B0' : '#555A65'} />
           </TouchableOpacity>
@@ -141,7 +174,8 @@ export default function Withdraw({ navigation }: any) {
             <TouchableOpacity
               style={styles.maxBtn}
               activeOpacity={0.6}
-              onPress={handleMaxPress}>
+              onPress={handleMaxPress}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.maxBtnText}>MAX</Text>
             </TouchableOpacity>
           </View>
@@ -155,10 +189,28 @@ export default function Withdraw({ navigation }: any) {
         <TouchableOpacity
           style={styles.withdrawBtn}
           activeOpacity={0.85}
-          onPress={() => { }}>
-          <Text style={styles.withdrawBtnText}>Withdraw</Text>
+          onPress={() => {
+            if (isLocked) {
+              setLockModalDismissed(false);
+            }
+          }}
+          hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+          <Text style={styles.withdrawBtnText}>
+            {isLocked ? 'Withdrawals Locked (24h)' : 'Withdraw'}
+          </Text>
         </TouchableOpacity>
       </ScrollView>
+
+      <WithdrawalLockModal
+        visible={isLocked && !lockModalDismissed}
+        withdrawLockedUntil={withdrawLockedUntil}
+        onClose={() => {
+          setLockModalDismissed(true);
+          if (navigation?.canGoBack?.()) {
+            navigation.goBack();
+          }
+        }}
+      />
     </SafeAreaView>
   );
 }

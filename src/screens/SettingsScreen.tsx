@@ -12,7 +12,21 @@ import {
   Platform,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../theme/ThemeContext';
+import { useAuth } from '../context/AuthContext';
+import AntiPhishingModal from '../components/AntiPhishingModal';
+import WithdrawalPasswordModal from '../components/WithdrawalPasswordModal';
+import ChangePasswordModal from '../components/ChangePasswordModal';
+import LoggedInDevicesModal from '../components/LoggedInDevicesModal';
+import TwoFactorModal from '../components/TwoFactorModal';
+import WithdrawalLockModal from '../components/WithdrawalLockModal';
+import {
+  AUTH_STORAGE_KEYS,
+  getProfileUser,
+  getUserSessions,
+  UserSessionItem,
+} from '../services/authApiService';
 import {
   ArrowLeft,
   ChevronDown,
@@ -35,21 +49,9 @@ const TIMEZONE_OPTIONS = [
 const LEVERAGE_OPTIONS = ['1×', '2×', '5×', '10×', '20×', '25×', '50×', '100×'];
 const MARGIN_OPTIONS = ['Cross', 'Isolated'];
 
-interface DeviceSession {
-  id: string;
-  n: string;
-  sub: string;
-  cur: boolean;
-}
-
-const INITIAL_DEVICES: DeviceSession[] = [
-  { id: '1', n: 'Chrome · Windows', sub: 'Mumbai, IN · This device', cur: true },
-  { id: '2', n: 'Moon app · iPhone 15', sub: 'Mumbai, IN · 2 days ago', cur: false },
-  { id: '3', n: 'Safari · macOS', sub: 'Bengaluru, IN · 5 days ago', cur: false },
-];
-
 export default function SettingsScreen({ navigation }: any) {
   const { colors, isDark, toggleTheme } = useTheme();
+  const { token, profileData, updateProfileFromApi } = useAuth();
   const insets = useSafeAreaInsets();
 
   // Navigation & Toast
@@ -71,8 +73,65 @@ export default function SettingsScreen({ navigation }: any) {
   const [keyboardShortcuts, setKeyboardShortcuts] = useState(true);
 
   // Security Settings State
-  const [twoFaActive, setTwoFaActive] = useState(false);
-  const [devicesList, setDevicesList] = useState<DeviceSession[]>(INITIAL_DEVICES);
+  const [twoFaActive, setTwoFaActive] = useState<boolean>(Boolean(profileData?.two_fa_enabled));
+  const [antiPhishingCode, setAntiPhishingCode] = useState<string | null>(
+    profileData?.anti_phishing_code ?? null,
+  );
+  const [withdrawalPinSet, setWithdrawalPinSet] = useState<boolean>(
+    Boolean(profileData?.withdrawal_password_set),
+  );
+  const [twoFaModalOpen, setTwoFaModalOpen] = useState(false);
+  const [changePwOpen, setChangePwOpen] = useState(false);
+  const [antiPhishingOpen, setAntiPhishingOpen] = useState(false);
+  const [withdrawalPinOpen, setWithdrawalPinOpen] = useState(false);
+  const [devicesModalOpen, setDevicesModalOpen] = useState(false);
+  const [withdrawLockModal, setWithdrawLockModal] = useState<{
+    visible: boolean;
+    lockedUntil: string | null;
+    message?: string;
+  }>({ visible: false, lockedUntil: null });
+  const [devicesList, setDevicesList] = useState<UserSessionItem[]>([]);
+
+  useEffect(() => {
+    if (typeof profileData?.two_fa_enabled === 'boolean') {
+      setTwoFaActive(profileData.two_fa_enabled);
+    }
+    if (profileData?.anti_phishing_code !== undefined) {
+      setAntiPhishingCode(profileData.anti_phishing_code);
+    }
+    if (typeof profileData?.withdrawal_password_set === 'boolean') {
+      setWithdrawalPinSet(profileData.withdrawal_password_set);
+    }
+  }, [
+    profileData?.two_fa_enabled,
+    profileData?.anti_phishing_code,
+    profileData?.withdrawal_password_set,
+  ]);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const activeToken =
+          token || (await AsyncStorage.getItem(AUTH_STORAGE_KEYS.TOKEN));
+        if (!activeToken) return;
+        const [profileRes, sessionsRes] = await Promise.allSettled([
+          getProfileUser(activeToken),
+          getUserSessions(activeToken),
+        ]);
+        if (profileRes.status === 'fulfilled' && profileRes.value?.data) {
+          await updateProfileFromApi(profileRes.value.data);
+          setTwoFaActive(Boolean(profileRes.value.data.two_fa_enabled));
+          setAntiPhishingCode(profileRes.value.data.anti_phishing_code ?? null);
+          setWithdrawalPinSet(Boolean(profileRes.value.data.withdrawal_password_set));
+        }
+        if (sessionsRes.status === 'fulfilled') {
+          setDevicesList(sessionsRes.value.sessions);
+        }
+      } catch {
+        // Non-fatal
+      }
+    })();
+  }, [token, updateProfileFromApi]);
 
   // Dialog Modals State
   const [modalType, setModalType] = useState<'2fa' | 'pw' | 'devices' | null>(null);
@@ -183,12 +242,6 @@ export default function SettingsScreen({ navigation }: any) {
     showToast('Password updated');
   };
 
-  // Devices Actions
-  const handleLogOutDevice = (id: string) => {
-    setDevicesList((prev) => prev.filter((d) => d.id !== id));
-    showToast('Device logged out');
-  };
-
   const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
 
   return (
@@ -223,7 +276,8 @@ export default function SettingsScreen({ navigation }: any) {
                 key={tab}
                 style={[styles.pillBtn, isActive ? styles.pillBtnActive : styles.pillBtnInactive]}
                 activeOpacity={0.7}
-                onPress={() => setActiveTab(tab)}>
+                onPress={() => setActiveTab(tab)}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={[styles.pillText, isActive ? styles.pillTextActive : styles.pillTextInactive]}>
                   {tab}
                 </Text>
@@ -255,7 +309,8 @@ export default function SettingsScreen({ navigation }: any) {
                       selected: selectedTheme,
                       onSelect: handlePickTheme,
                     })
-                  }>
+                  }
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.dropdownValText}>{selectedTheme}</Text>
                   <ChevronDown size={14} color={colors.text3 || '#71747A'} />
                 </TouchableOpacity>
@@ -275,7 +330,8 @@ export default function SettingsScreen({ navigation }: any) {
                       selected: selectedLang,
                       onSelect: handlePickLang,
                     })
-                  }>
+                  }
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.dropdownValText} numberOfLines={1}>
                     {selectedLang}
                   </Text>
@@ -303,7 +359,8 @@ export default function SettingsScreen({ navigation }: any) {
                         showToast(`Currency set to ${v}`);
                       },
                     })
-                  }>
+                  }
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.dropdownValText}>{selectedCurrency}</Text>
                   <ChevronDown size={14} color={colors.text3 || '#71747A'} />
                 </TouchableOpacity>
@@ -326,7 +383,8 @@ export default function SettingsScreen({ navigation }: any) {
                         showToast(`Timezone set to ${v}`);
                       },
                     })
-                  }>
+                  }
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.dropdownValText} numberOfLines={1}>
                     {selectedTimezone}
                   </Text>
@@ -352,7 +410,8 @@ export default function SettingsScreen({ navigation }: any) {
                     tradingLayout === 'Simple' && styles.segmentBtnActive,
                   ]}
                   activeOpacity={0.8}
-                  onPress={() => setTradingLayout('Simple')}>
+                  onPress={() => setTradingLayout('Simple')}
+                  hitSlop={{ top: 12, bottom: 12, left: 3, right: 3 }}>
                   <Text
                     style={[
                       styles.segmentBtnText,
@@ -367,7 +426,8 @@ export default function SettingsScreen({ navigation }: any) {
                     tradingLayout === 'Pro' && styles.segmentBtnActive,
                   ]}
                   activeOpacity={0.8}
-                  onPress={() => setTradingLayout('Pro')}>
+                  onPress={() => setTradingLayout('Pro')}
+                  hitSlop={{ top: 12, bottom: 12, left: 3, right: 3 }}>
                   <Text
                     style={[
                       styles.segmentBtnText,
@@ -394,7 +454,8 @@ export default function SettingsScreen({ navigation }: any) {
                       selected: defaultLeverage,
                       onSelect: (v) => setDefaultLeverage(v),
                     })
-                  }>
+                  }
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.dropdownValText}>{defaultLeverage}</Text>
                   <ChevronDown size={14} color={colors.text3 || '#71747A'} />
                 </TouchableOpacity>
@@ -413,7 +474,8 @@ export default function SettingsScreen({ navigation }: any) {
                       selected: defaultMarginMode,
                       onSelect: (v) => setDefaultMarginMode(v),
                     })
-                  }>
+                  }
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.dropdownValText}>{defaultMarginMode}</Text>
                   <ChevronDown size={14} color={colors.text3 || '#71747A'} />
                 </TouchableOpacity>
@@ -434,7 +496,8 @@ export default function SettingsScreen({ navigation }: any) {
                 <TouchableOpacity
                   activeOpacity={0.8}
                   onPress={() => setConfirmOrder(!confirmOrder)}
-                  style={[styles.toggleTrack, confirmOrder && styles.toggleTrackActive]}>
+                  style={[styles.toggleTrack, confirmOrder && styles.toggleTrackActive]}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View style={[styles.toggleKnob, confirmOrder && styles.toggleKnobActive]} />
                 </TouchableOpacity>
               </View>
@@ -447,7 +510,8 @@ export default function SettingsScreen({ navigation }: any) {
                 <TouchableOpacity
                   activeOpacity={0.8}
                   onPress={() => setSuggestStopLoss(!suggestStopLoss)}
-                  style={[styles.toggleTrack, suggestStopLoss && styles.toggleTrackActive]}>
+                  style={[styles.toggleTrack, suggestStopLoss && styles.toggleTrackActive]}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View style={[styles.toggleKnob, suggestStopLoss && styles.toggleKnobActive]} />
                 </TouchableOpacity>
               </View>
@@ -460,7 +524,8 @@ export default function SettingsScreen({ navigation }: any) {
                 <TouchableOpacity
                   activeOpacity={0.8}
                   onPress={() => setKeyboardShortcuts(!keyboardShortcuts)}
-                  style={[styles.toggleTrack, keyboardShortcuts && styles.toggleTrackActive]}>
+                  style={[styles.toggleTrack, keyboardShortcuts && styles.toggleTrackActive]}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View style={[styles.toggleKnob, keyboardShortcuts && styles.toggleKnobActive]} />
                 </TouchableOpacity>
               </View>
@@ -471,7 +536,8 @@ export default function SettingsScreen({ navigation }: any) {
               <Text style={styles.rowLabelText}>Trading limits</Text>
               <TouchableOpacity
                 activeOpacity={0.7}
-                onPress={() => navigation.navigate('TradingLimits')}>
+                onPress={() => navigation.navigate('TradingLimits')}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.linkText}>Open →</Text>
               </TouchableOpacity>
             </View>
@@ -490,11 +556,8 @@ export default function SettingsScreen({ navigation }: any) {
               <TouchableOpacity
                 style={styles.secRow}
                 activeOpacity={0.7}
-                onPress={() => {
-                  setTwoFaCode('');
-                  setTwoFaErr('');
-                  setModalType('2fa');
-                }}>
+                onPress={() => setTwoFaModalOpen(true)}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.secRowTitle}>Two-factor authentication</Text>
                 <View style={styles.secRowRight}>
                   <View
@@ -514,26 +577,72 @@ export default function SettingsScreen({ navigation }: any) {
                 </View>
               </TouchableOpacity>
 
-              {/* Row 2: Change password */}
+              {/* Row 2: Change MPIN */}
               <TouchableOpacity
                 style={styles.secRow}
                 activeOpacity={0.7}
-                onPress={() => {
-                  setPwCur('');
-                  setPwNew('');
-                  setPwConfirm('');
-                  setPwErr('');
-                  setModalType('pw');
-                }}>
-                <Text style={styles.secRowTitle}>Change password</Text>
+                onPress={() => setChangePwOpen(true)}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+                <Text style={styles.secRowTitle}>Change MPIN</Text>
                 <ChevronRight size={14} color={colors.text3 || '#71747A'} />
+              </TouchableOpacity>
+
+              {/* Row 2b: Anti-phishing code */}
+              <TouchableOpacity
+                style={styles.secRow}
+                activeOpacity={0.7}
+                onPress={() => setAntiPhishingOpen(true)}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+                <Text style={styles.secRowTitle}>Anti-phishing code</Text>
+                <View style={styles.secRowRight}>
+                  <View
+                    style={[
+                      styles.statusBadge,
+                      antiPhishingCode ? styles.statusBadgePos : styles.statusBadgeWarn,
+                    ]}>
+                    <Text
+                      style={[
+                        styles.statusBadgeText,
+                        antiPhishingCode ? styles.statusBadgeTextPos : styles.statusBadgeTextWarn,
+                      ]}>
+                      {antiPhishingCode ? `SET · ${antiPhishingCode}` : 'OFF · SET'}
+                    </Text>
+                  </View>
+                  <ChevronRight size={14} color={colors.text3 || '#71747A'} />
+                </View>
+              </TouchableOpacity>
+
+              {/* Row 2c: Withdrawal password (PIN) */}
+              <TouchableOpacity
+                style={styles.secRow}
+                activeOpacity={0.7}
+                onPress={() => setWithdrawalPinOpen(true)}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+                <Text style={styles.secRowTitle}>Withdrawal password (PIN)</Text>
+                <View style={styles.secRowRight}>
+                  <View
+                    style={[
+                      styles.statusBadge,
+                      withdrawalPinSet ? styles.statusBadgePos : styles.statusBadgeWarn,
+                    ]}>
+                    <Text
+                      style={[
+                        styles.statusBadgeText,
+                        withdrawalPinSet ? styles.statusBadgeTextPos : styles.statusBadgeTextWarn,
+                      ]}>
+                      {withdrawalPinSet ? 'SET · CHANGE' : 'OFF · SET PIN'}
+                    </Text>
+                  </View>
+                  <ChevronRight size={14} color={colors.text3 || '#71747A'} />
+                </View>
               </TouchableOpacity>
 
               {/* Row 3: Logged-in devices */}
               <TouchableOpacity
                 style={styles.secRow}
                 activeOpacity={0.7}
-                onPress={() => setModalType('devices')}>
+                onPress={() => setDevicesModalOpen(true)}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.secRowTitle}>Logged-in devices ({devicesList.length})</Text>
                 <ChevronRight size={14} color={colors.text3 || '#71747A'} />
               </TouchableOpacity>
@@ -542,7 +651,8 @@ export default function SettingsScreen({ navigation }: any) {
               <TouchableOpacity
                 style={[styles.secRow, { borderBottomWidth: 0 }]}
                 activeOpacity={0.7}
-                onPress={() => navigation.navigate('ApiKeyScreen')}>
+                onPress={() => navigation.navigate('ApiKeyScreen')}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.secRowTitle}>API keys</Text>
                 <ChevronRight size={14} color={colors.text3 || '#71747A'} />
               </TouchableOpacity>
@@ -577,7 +687,8 @@ export default function SettingsScreen({ navigation }: any) {
                       onPress={() =>
                         setNotifState((s) => ({ ...s, [item.key]: !s[item.key] }))
                       }
-                      style={[styles.toggleTrack, isOn && styles.toggleTrackActive]}>
+                      style={[styles.toggleTrack, isOn && styles.toggleTrackActive]}
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       <View style={[styles.toggleKnob, isOn && styles.toggleKnobActive]} />
                     </TouchableOpacity>
                   </View>
@@ -588,8 +699,101 @@ export default function SettingsScreen({ navigation }: any) {
         )}
       </ScrollView>
 
+      {/* 2FA Setup / Enable / Disable / Backup Codes Modal */}
+      <TwoFactorModal
+        visible={twoFaModalOpen}
+        twoFaEnabled={twoFaActive}
+        navigation={navigation}
+        onClose={() => setTwoFaModalOpen(false)}
+        onStatusChanged={(enabled, msg, withdrawLockedUntil) => {
+          setTwoFaActive(enabled);
+          if (!enabled && withdrawLockedUntil) {
+            setWithdrawLockModal({
+              visible: true,
+              lockedUntil: withdrawLockedUntil,
+              message: msg,
+            });
+          } else {
+            showToast(msg);
+          }
+        }}
+      />
+
+      {/* Change Password Modal (2-step /user/change-password) */}
+      <ChangePasswordModal
+        visible={changePwOpen}
+        twoFaEnabled={twoFaActive}
+        navigation={navigation}
+        onClose={() => setChangePwOpen(false)}
+        onSuccess={({ message, withdrawLockedUntil }) => {
+          if (withdrawLockedUntil) {
+            setWithdrawLockModal({
+              visible: true,
+              lockedUntil: withdrawLockedUntil,
+              message,
+            });
+          } else {
+            showToast(message || 'MPIN updated');
+          }
+        }}
+      />
+
+      {/* Set Anti-Phishing Code Modal (POST /user/anti-phishing-code) */}
+      <AntiPhishingModal
+        visible={antiPhishingOpen}
+        currentCode={antiPhishingCode}
+        twoFaEnabled={twoFaActive}
+        navigation={navigation}
+        onClose={() => setAntiPhishingOpen(false)}
+        onSuccess={({ antiPhishingCode: nextCode, message }) => {
+          setAntiPhishingCode(nextCode);
+          showToast(message || 'Anti-phishing code saved');
+        }}
+      />
+
+      {/* Set / Change Withdrawal Password (PIN) Modal (POST /user/withdrawal-password) */}
+      <WithdrawalPasswordModal
+        visible={withdrawalPinOpen}
+        withdrawalPasswordSet={withdrawalPinSet}
+        twoFaEnabled={twoFaActive}
+        navigation={navigation}
+        onClose={() => setWithdrawalPinOpen(false)}
+        onSuccess={({ message, withdrawLockedUntil }) => {
+          setWithdrawalPinSet(true);
+          if (withdrawLockedUntil) {
+            setWithdrawLockModal({
+              visible: true,
+              lockedUntil: withdrawLockedUntil,
+              message:
+                message ||
+                'Withdrawal password changed successfully. Withdrawals are locked for 24 hours for your protection.',
+            });
+          } else {
+            showToast(message || 'Withdrawal password saved');
+          }
+        }}
+      />
+
+      {/* Logged-in Devices Modal (GET /user/sessions & DELETE /user/sessions/:session_id) */}
+      <LoggedInDevicesModal
+        visible={devicesModalOpen}
+        initialSessions={devicesList}
+        navigation={navigation}
+        onClose={() => setDevicesModalOpen(false)}
+        onSessionsChange={setDevicesList}
+        onShowToast={showToast}
+      />
+
+      {/* 24h Withdrawals Disabled Countdown Popup */}
+      <WithdrawalLockModal
+        visible={withdrawLockModal.visible}
+        withdrawLockedUntil={withdrawLockModal.lockedUntil}
+        message={withdrawLockModal.message}
+        onClose={() => setWithdrawLockModal({ visible: false, lockedUntil: null })}
+      />
+
       {/* ========================================================================= */}
-      {/* SECURITY DIALOG MODALS (2FA, Password, Logged-in devices) */}
+      {/* SECURITY DIALOG MODALS (Password, Logged-in devices) */}
       {/* ========================================================================= */}
       <Modal
         visible={modalType !== null}
@@ -617,7 +821,7 @@ export default function SettingsScreen({ navigation }: any) {
                       ? 'Two-factor authentication'
                       : 'Enable two-factor'
                     : modalType === 'pw'
-                    ? 'Change password'
+                    ? 'Change MPIN'
                     : 'Logged-in devices'}
                 </Text>
                 <Text style={styles.dialogDesc}>
@@ -626,7 +830,7 @@ export default function SettingsScreen({ navigation }: any) {
                       ? 'Your account is protected with an authenticator app.'
                       : 'Add the key below to Google Authenticator or Authy, then enter the 6-digit code.'
                     : modalType === 'pw'
-                    ? 'Use at least 8 characters with a number.'
+                    ? 'Enter your 4-digit MPIN.'
                     : 'Log out any session you do not recognise.'}
                 </Text>
               </View>
@@ -635,7 +839,7 @@ export default function SettingsScreen({ navigation }: any) {
                 style={styles.dialogCloseBtn}
                 onPress={() => setModalType(null)}
                 activeOpacity={0.7}
-                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <X size={16} color={colors.text2 || '#71747A'} />
               </TouchableOpacity>
             </View>
@@ -675,13 +879,15 @@ export default function SettingsScreen({ navigation }: any) {
                       <TouchableOpacity
                         style={styles.dialogCancelBtn}
                         activeOpacity={0.7}
-                        onPress={() => setModalType(null)}>
+                        onPress={() => setModalType(null)}
+                        hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={styles.dialogCancelBtnText}>Cancel</Text>
                       </TouchableOpacity>
                       <TouchableOpacity
                         style={styles.dialogCtaBtn}
                         activeOpacity={0.8}
-                        onPress={handleEnable2FA}>
+                        onPress={handleEnable2FA}
+                        hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={styles.dialogCtaBtnText}>Enable 2FA</Text>
                       </TouchableOpacity>
                     </View>
@@ -692,13 +898,15 @@ export default function SettingsScreen({ navigation }: any) {
                       <TouchableOpacity
                         style={styles.dialogCancelBtn}
                         activeOpacity={0.7}
-                        onPress={() => setModalType(null)}>
+                        onPress={() => setModalType(null)}
+                        hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={styles.dialogCancelBtnText}>Cancel</Text>
                       </TouchableOpacity>
                       <TouchableOpacity
                         style={[styles.dialogCtaBtn, { backgroundColor: '#FF4757' }]}
                         activeOpacity={0.8}
-                        onPress={handleDisable2FA}>
+                        onPress={handleDisable2FA}
+                        hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={[styles.dialogCtaBtnText, { color: '#FFFFFF' }]}>Turn off 2FA</Text>
                       </TouchableOpacity>
                     </View>
@@ -762,53 +970,18 @@ export default function SettingsScreen({ navigation }: any) {
                   <TouchableOpacity
                     style={styles.dialogCancelBtn}
                     activeOpacity={0.7}
-                    onPress={() => setModalType(null)}>
+                    onPress={() => setModalType(null)}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.dialogCancelBtnText}>Cancel</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.dialogCtaBtn}
                     activeOpacity={0.8}
-                    onPress={handleUpdatePassword}>
+                    onPress={handleUpdatePassword}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.dialogCtaBtnText}>Update password</Text>
                   </TouchableOpacity>
                 </View>
-              </View>
-            )}
-
-            {/* 3. LOGGED-IN DEVICES MODAL CONTENT */}
-            {modalType === 'devices' && (
-              <View style={styles.dialogBody}>
-                <View style={styles.devicesCard}>
-                  {devicesList.map((dev, idx) => (
-                    <View
-                      key={dev.id}
-                      style={[
-                        styles.deviceItemRow,
-                        idx > 0 && styles.deviceItemBorderTop,
-                      ]}>
-                      <View style={styles.deviceItemTextCol}>
-                        <Text style={styles.deviceItemTitle}>{dev.n}</Text>
-                        <Text style={styles.deviceItemSub}>{dev.sub}</Text>
-                      </View>
-                      {!dev.cur && (
-                        <TouchableOpacity
-                          style={styles.deviceLogoutBtn}
-                          activeOpacity={0.7}
-                          onPress={() => handleLogOutDevice(dev.id)}>
-                          <Text style={styles.deviceLogoutBtnText}>Log out</Text>
-                        </TouchableOpacity>
-                      )}
-                    </View>
-                  ))}
-                </View>
-
-                {/* Single Done Action Button */}
-                <TouchableOpacity
-                  style={styles.dialogDoneBtn}
-                  activeOpacity={0.7}
-                  onPress={() => setModalType(null)}>
-                  <Text style={styles.dialogDoneBtnText}>Done</Text>
-                </TouchableOpacity>
               </View>
             )}
           </View>
@@ -835,7 +1008,8 @@ export default function SettingsScreen({ navigation }: any) {
               <Text style={styles.modalTitle}>{pickerModal.title}</Text>
               <TouchableOpacity
                 style={styles.modalCloseBtn}
-                onPress={() => setPickerModal({ ...pickerModal, visible: false })}>
+                onPress={() => setPickerModal({ ...pickerModal, visible: false })}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <X size={18} color={colors.text2 || '#555A65'} />
               </TouchableOpacity>
             </View>
@@ -850,7 +1024,8 @@ export default function SettingsScreen({ navigation }: any) {
                   onPress={() => {
                     pickerModal.onSelect(opt);
                     setPickerModal({ ...pickerModal, visible: false });
-                  }}>
+                  }}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={[styles.modalOptionText, isSelected && styles.modalOptionTextSelected]}>
                     {opt}
                   </Text>

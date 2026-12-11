@@ -215,7 +215,8 @@ export default function Charts({ navigation }: any) {
                       isLastOdd ? styles.cardFullWidth : styles.cardHalfWidth,
                     ]}
                     activeOpacity={0.7}
-                    onPress={() => handleItemPress(item)}>
+                    onPress={() => handleItemPress(item)}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <View style={styles.iconCircle}>
                       <IconComponent
                         size={19}

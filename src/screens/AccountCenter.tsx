@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -9,9 +9,35 @@ import {
   Dimensions,
   Modal,
   TextInput,
+  ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../theme/ThemeContext';
+import { useAuth } from '../context/AuthContext';
+import ApiResponseHandler from '../components/ApiResponseHandler';
+import AntiPhishingModal from '../components/AntiPhishingModal';
+import WithdrawalPasswordModal from '../components/WithdrawalPasswordModal';
+import AuthToast, { ToastVariant } from '../components/AuthToast';
+import ChangeEmailModal from '../components/ChangeEmailModal';
+import ChangeMobileModal from '../components/ChangeMobileModal';
+import ChangeNameModal from '../components/ChangeNameModal';
+import ChangePasswordModal from '../components/ChangePasswordModal';
+import LoggedInDevicesModal from '../components/LoggedInDevicesModal';
+import TwoFactorModal from '../components/TwoFactorModal';
+import WithdrawalLockModal from '../components/WithdrawalLockModal';
+import {
+  AUTH_STORAGE_KEYS,
+  getProfileUser,
+  getSecurityActivityUser,
+  getUserSessions,
+  parseGatewayError,
+  revokeSessionUser,
+  SecurityActivityItem,
+  SecurityActivityType,
+  UserProfileData,
+  UserSessionItem,
+} from '../services/authApiService';
 import Svg, { Path, Defs, LinearGradient, Stop, Polygon, Polyline } from 'react-native-svg';
 import {
   ArrowLeft,
@@ -42,6 +68,7 @@ import {
   Landmark,
   HeartHandshake,
   HeartPulse,
+  RefreshCw,
 } from 'lucide-react-native';
 
 const TABS = [
@@ -513,36 +540,95 @@ const TRANSACTION_LOGS_DATA = [
   },
 ];
 
-const LOGIN_HISTORY_DATA = [
-  {
-    time: 'Today, 09:02',
-    device: 'Chrome · Windows',
-    ip: '49.36.•.•',
-    location: 'Bengaluru, IN',
-    status: 'Success',
-  },
-  {
-    time: 'Yesterday, 22:17',
-    device: 'Moon app · iPhone',
-    ip: '106.51.•.•',
-    location: 'Bengaluru, IN',
-    status: 'Success',
-  },
-  {
-    time: '18 Oct, 03:44',
-    device: 'Firefox · Linux',
-    ip: '185.220.•.•',
-    location: 'Frankfurt, DE',
-    status: 'Blocked · wrong 2FA',
-  },
-  {
-    time: '15 Oct, 10:30',
-    device: 'Chrome · Windows',
-    ip: '49.36.•.•',
-    location: 'Bengaluru, IN',
-    status: 'Success',
-  },
-];
+// Legacy static mock kept commented out — now powered by GET /user/activity
+// const LOGIN_HISTORY_DATA = [ ... ];
+
+const ACTIVITY_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatActivityTimestamp(iso?: string | null): string {
+  if (!iso || typeof iso !== 'string') return '—';
+  const match = iso.trim().match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!match) return iso;
+
+  const [, y, m, d, hh, mm] = match;
+  const now = new Date();
+  const istNowMs = now.getTime() + 5.5 * 60 * 60 * 1000;
+  const istNow = new Date(istNowMs);
+  const todayStr = `${istNow.getUTCFullYear()}-${String(istNow.getUTCMonth() + 1).padStart(2, '0')}-${String(istNow.getUTCDate()).padStart(2, '0')}`;
+  const istYesterday = new Date(istNowMs - 24 * 60 * 60 * 1000);
+  const yesterdayStr = `${istYesterday.getUTCFullYear()}-${String(istYesterday.getUTCMonth() + 1).padStart(2, '0')}-${String(istYesterday.getUTCDate()).padStart(2, '0')}`;
+
+  const dateStr = `${y}-${m}-${d}`;
+  const timeStr = `${hh}:${mm}`;
+
+  if (dateStr === todayStr) return `Today, ${timeStr}`;
+  if (dateStr === yesterdayStr) return `Yesterday, ${timeStr}`;
+  const monthLabel = ACTIVITY_MONTHS[Number(m) - 1] || m;
+  return `${d} ${monthLabel}, ${timeStr}`;
+}
+
+function getActivityStatusMeta(type: string): { label: string; isBad: boolean } {
+  switch (type) {
+    case 'login':
+      return { label: 'Success', isBad: false };
+    case 'login_failed':
+      return { label: 'Failed attempt', isBad: true };
+    case 'account_locked':
+      return { label: 'Account locked', isBad: true };
+    case 'session_revoked':
+      return { label: 'Session revoked', isBad: true };
+    case '2fa_disabled':
+      return { label: '2FA disabled', isBad: true };
+    case 'logout':
+      return { label: 'Logged out', isBad: false };
+    case 'signup':
+      return { label: 'Signed up', isBad: false };
+    case 'profile_update':
+      return { label: 'Profile updated', isBad: false };
+    case 'mpin_reset':
+    case 'password_reset':
+      return { label: 'MPIN reset', isBad: false };
+    case 'mpin_change':
+    case 'password_change':
+      return { label: 'MPIN changed', isBad: false };
+    case '2fa_enabled':
+      return { label: '2FA enabled', isBad: false };
+    case 'account_unlocked':
+      return { label: 'Account unlocked', isBad: false };
+    default:
+      return {
+        label: type
+          .replace(/_/g, ' ')
+          .replace(/\b\w/g, (c) => c.toUpperCase()),
+        isBad: false,
+      };
+  }
+}
+
+function formatMemberSinceDate(iso?: string | null): string {
+  if (!iso || typeof iso !== 'string') return '—';
+  const match = iso.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return iso;
+  const [, y, m, d] = match;
+  const monthLabel = ACTIVITY_MONTHS[Number(m) - 1] || m;
+  return `${d} ${monthLabel} ${y}`;
+}
+
+function formatKycStatusLabel(status?: string | null): string {
+  switch (status) {
+    case 'approved':
+      return 'Verified';
+    case 'pending':
+      return 'Pending review';
+    case 'rejected':
+      return 'Rejected';
+    case 'resubmission_required':
+      return 'Resubmission required';
+    case 'not_started':
+    default:
+      return 'Not started';
+  }
+}
 
 interface BotItem {
   id: string;
@@ -892,6 +978,7 @@ const INITIAL_NOTIFICATION_MATRIX = [
 
 export default function AccountCenter({ navigation, route }: any) {
   const { colors, isDark, toggleTheme } = useTheme();
+  const { token, user, profileData, updateProfileFromApi, logout } = useAuth();
   const insets = useSafeAreaInsets();
 
   const [activeTab, setActiveTab] = useState(route?.params?.initialTab || 'Overview');
@@ -967,7 +1054,8 @@ export default function AccountCenter({ navigation, route }: any) {
 
   // Security State
   const [twoFaEnabled, setTwoFaEnabled] = useState(false);
-  const [antiPhishingEnabled, setAntiPhishingEnabled] = useState(false);
+  const [antiPhishingModalVisible, setAntiPhishingModalVisible] = useState(false);
+  const [withdrawalPinModalVisible, setWithdrawalPinModalVisible] = useState(false);
   const [whitelistEnabled, setWhitelistEnabled] = useState(false);
   const [passkeyEnabled, setPasskeyEnabled] = useState(false);
   const [emailLoginEnabled, setEmailLoginEnabled] = useState(true);
@@ -985,10 +1073,33 @@ export default function AccountCenter({ navigation, route }: any) {
   const [pwError, setPwError] = useState<string | null>(null);
 
   const [devicesModalVisible, setDevicesModalVisible] = useState(false);
-  const [devicesList, setDevicesList] = useState([
-    { id: '1', n: 'Chrome · Windows', sub: 'Mumbai, IN · This device', cur: true },
-    { id: '2', n: 'Moon app · iPhone 15', sub: 'Mumbai, IN · 2 days ago', cur: false },
-  ]);
+  const [devicesList, setDevicesList] = useState<UserSessionItem[]>([]);
+  const [revokingOtherDevices, setRevokingOtherDevices] = useState(false);
+  const sessionsLoadedRef = useRef(false);
+  const sessionsFetchingRef = useRef(false);
+
+  // Profile State (GET /user/profile)
+  const [profile, setProfile] = useState<UserProfileData | null>(profileData);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [changeEmailModalVisible, setChangeEmailModalVisible] = useState(false);
+  const [changeMobileModalVisible, setChangeMobileModalVisible] = useState(false);
+  const [changeNameModalVisible, setChangeNameModalVisible] = useState(false);
+  const [withdrawLockModal, setWithdrawLockModal] = useState<{
+    visible: boolean;
+    lockedUntil: string | null;
+    message?: string;
+  }>({ visible: false, lockedUntil: null });
+  const profileFetchingRef = useRef(false);
+
+  // Security Activity Log State (GET /user/activity)
+  const [activityFilter, setActivityFilter] = useState<'login' | 'all' | 'login_failed'>('login');
+  const [activityItems, setActivityItems] = useState<SecurityActivityItem[]>([]);
+  const [activityPage, setActivityPage] = useState(1);
+  const [activityTotal, setActivityTotal] = useState(0);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityLoadingMore, setActivityLoadingMore] = useState(false);
+  const [activityError, setActivityError] = useState<string | null>(null);
+  const activityFetchingRef = useRef(false);
 
   // API Keys State
   const [apiKeysList, setApiKeysList] = useState([
@@ -1058,12 +1169,295 @@ export default function AccountCenter({ navigation, route }: any) {
   }, [selectedTaxFy]);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const showToast = (msg: string) => {
+  const [toastVariant, setToastVariant] = useState<ToastVariant>('success');
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback((msg: string, variant: ToastVariant = 'success') => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToastVariant(variant);
     setToastMessage(msg);
-    setTimeout(() => {
+    toastTimerRef.current = setTimeout(() => {
       setToastMessage(null);
     }, 2800);
-  };
+  }, []);
+
+  const loadSecurityActivity = useCallback(
+    async (
+      pageToLoad = 1,
+      filter: 'login' | 'all' | 'login_failed' = activityFilter,
+      append = false,
+    ) => {
+      if (activityFetchingRef.current) return;
+      activityFetchingRef.current = true;
+
+      if (append) {
+        setActivityLoadingMore(true);
+      } else {
+        setActivityLoading(true);
+        setActivityError(null);
+      }
+
+      try {
+        const activeToken =
+          token || (await AsyncStorage.getItem(AUTH_STORAGE_KEYS.TOKEN));
+
+        if (!activeToken) {
+          setActivityItems([]);
+          setActivityTotal(0);
+          setActivityError('Please log in to view your security activity.');
+          return;
+        }
+
+        const typeParam: SecurityActivityType | undefined =
+          filter === 'all' ? undefined : filter;
+
+        const res = await getSecurityActivityUser(
+          {
+            page: pageToLoad,
+            limit: 10,
+            ...(typeParam ? { type: typeParam } : {}),
+          },
+          activeToken,
+        );
+
+        const nextItems = Array.isArray(res?.data?.items) ? res.data.items : [];
+        const total = typeof res?.data?.total === 'number' ? res.data.total : nextItems.length;
+        const page = typeof res?.data?.page === 'number' ? res.data.page : pageToLoad;
+
+        setActivityItems((prev) => (append ? [...prev, ...nextItems] : nextItems));
+        setActivityPage(page);
+        setActivityTotal(total);
+        setActivityError(null);
+      } catch (error: any) {
+        const parsed = parseGatewayError(error);
+        if (parsed.isAuthExpired || parsed.httpStatus === 401) {
+          const expiredMsg = parsed.message || 'Session expired, please login again';
+          await logout();
+          navigation.reset({
+            index: 1,
+            routes: [
+              { name: 'Welcome' },
+              {
+                name: 'Login',
+                params: {
+                  initialMessage: expiredMsg,
+                  initialMessageVariant: 'error',
+                },
+              },
+            ],
+          });
+          return;
+        }
+
+        setActivityError(parsed.message);
+        if (parsed.isNetworkError || parsed.httpStatus === 400 || parsed.httpStatus === 500) {
+          ApiResponseHandler({
+            error,
+            navigation,
+            onAuthExpired: logout,
+            showToast: (msg) => showToast(msg, 'error'),
+          });
+        } else {
+          showToast(parsed.message, 'error');
+        }
+      } finally {
+        activityFetchingRef.current = false;
+        setActivityLoading(false);
+        setActivityLoadingMore(false);
+      }
+    },
+    [activityFilter, token, logout, navigation, showToast],
+  );
+
+  const loadUserProfile = useCallback(async () => {
+    if (profileFetchingRef.current) return;
+    profileFetchingRef.current = true;
+    setProfileLoading(true);
+
+    try {
+      const activeToken =
+        token || (await AsyncStorage.getItem(AUTH_STORAGE_KEYS.TOKEN));
+      if (!activeToken) return;
+
+      const res = await getProfileUser(activeToken);
+      if (res?.data) {
+        setProfile(res.data);
+        await updateProfileFromApi(res.data);
+      }
+    } catch (error: any) {
+      const parsed = parseGatewayError(error);
+      if (parsed.isAuthExpired || parsed.httpStatus === 401) {
+        const expiredMsg = parsed.message || 'Session expired, please login again';
+        await logout();
+        navigation.reset({
+          index: 1,
+          routes: [
+            { name: 'Welcome' },
+            {
+              name: 'Login',
+              params: {
+                initialMessage: expiredMsg,
+                initialMessageVariant: 'error',
+              },
+            },
+          ],
+        });
+        return;
+      }
+      if (parsed.httpStatus === 403) {
+        showToast(
+          parsed.message || 'Your account has been suspended. Please contact support.',
+          'error',
+        );
+        return;
+      }
+      if (parsed.isNetworkError || parsed.httpStatus === 400 || parsed.httpStatus === 500) {
+        ApiResponseHandler({
+          error,
+          navigation,
+          onAuthExpired: logout,
+          showToast: (msg) => showToast(msg, 'error'),
+        });
+      } else {
+        showToast(parsed.message, 'error');
+      }
+    } finally {
+      profileFetchingRef.current = false;
+      setProfileLoading(false);
+    }
+  }, [token, updateProfileFromApi, logout, navigation, showToast]);
+
+  useEffect(() => {
+    if (profileData) {
+      setProfile(profileData);
+      if (typeof profileData.two_fa_enabled === 'boolean') {
+        setTwoFaEnabled(profileData.two_fa_enabled);
+      }
+    }
+  }, [profileData]);
+
+  useEffect(() => {
+    if (activeTab === 'Profile' || activeTab === 'Overview' || activeTab === 'Security') {
+      loadUserProfile();
+    }
+  }, [activeTab, loadUserProfile]);
+
+  const loadUserSessions = useCallback(async (force = false) => {
+    if (sessionsFetchingRef.current) return;
+    if (!force && sessionsLoadedRef.current) return;
+    sessionsFetchingRef.current = true;
+    try {
+      const activeToken =
+        token || (await AsyncStorage.getItem(AUTH_STORAGE_KEYS.TOKEN));
+      if (!activeToken) return;
+      const res = await getUserSessions(activeToken);
+      sessionsLoadedRef.current = true;
+      setDevicesList(res.sessions);
+    } catch (error: any) {
+      const parsed = parseGatewayError(error);
+      if (parsed.isAuthExpired || parsed.httpStatus === 401) {
+        const expiredMsg = parsed.message || 'Session expired, please login again';
+        await logout();
+        navigation.reset({
+          index: 1,
+          routes: [
+            { name: 'Welcome' },
+            {
+              name: 'Login',
+              params: {
+                initialMessage: expiredMsg,
+                initialMessageVariant: 'error',
+              },
+            },
+          ],
+        });
+      }
+    } finally {
+      sessionsFetchingRef.current = false;
+    }
+  }, [token, logout, navigation]);
+
+  const handleLogoutAllOtherDevices = useCallback(async () => {
+    if (revokingOtherDevices) return;
+    try {
+      setRevokingOtherDevices(true);
+      const activeToken =
+        token || (await AsyncStorage.getItem(AUTH_STORAGE_KEYS.TOKEN));
+      if (!activeToken) return;
+
+      const latest = await getUserSessions(activeToken);
+      const otherSessions = latest.sessions.filter((s) => !s.is_current);
+      if (otherSessions.length === 0) {
+        setDevicesList(latest.sessions);
+        showToast('No other active devices found');
+        return;
+      }
+
+      const results = await Promise.allSettled(
+        otherSessions.map((s) => revokeSessionUser(s.session_id, activeToken)),
+      );
+      for (const r of results) {
+        if (r.status === 'rejected') {
+          const parsed = parseGatewayError(r.reason);
+          if (parsed.isAuthExpired || parsed.httpStatus === 401) {
+            await logout();
+            navigation.reset({
+              index: 1,
+              routes: [
+                { name: 'Welcome' },
+                {
+                  name: 'Login',
+                  params: {
+                    initialMessage: parsed.message || 'Session expired, please login again',
+                    initialMessageVariant: 'error',
+                  },
+                },
+              ],
+            });
+            return;
+          }
+        }
+      }
+
+      const refreshed = await getUserSessions(activeToken);
+      setDevicesList(refreshed.sessions);
+      showToast('All other devices logged out', 'success');
+      loadSecurityActivity(1, activityFilter, false);
+    } catch (error: any) {
+      const parsed = parseGatewayError(error);
+      if (parsed.isNetworkError || parsed.httpStatus === 400 || parsed.httpStatus === 500 || parsed.isAuthExpired) {
+        ApiResponseHandler({
+          error,
+          navigation,
+          onAuthExpired: logout,
+          showToast: (msg) => showToast(msg, 'error'),
+        });
+      } else {
+        showToast(parsed.message || 'Could not log out other devices', 'error');
+      }
+    } finally {
+      setRevokingOtherDevices(false);
+    }
+  }, [
+    revokingOtherDevices,
+    token,
+    logout,
+    navigation,
+    showToast,
+    loadSecurityActivity,
+    activityFilter,
+  ]);
+
+  useEffect(() => {
+    if (activeTab === 'Security') {
+      loadSecurityActivity(1, activityFilter, false);
+    }
+  }, [activeTab, activityFilter, loadSecurityActivity]);
+
+  useEffect(() => {
+    if (activeTab === 'Security') {
+      loadUserSessions(false);
+    }
+  }, [activeTab, loadUserSessions]);
 
   // Selection Modal
   const [pickerModal, setPickerModal] = useState<{
@@ -1077,7 +1471,7 @@ export default function AccountCenter({ navigation, route }: any) {
     title: '',
     options: [],
     selected: '',
-    onSelect: () => {},
+    onSelect: () => { },
   });
 
   const tabScrollRef = useRef<any>(null);
@@ -1129,7 +1523,7 @@ export default function AccountCenter({ navigation, route }: any) {
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[styles.scrollContent, { paddingBottom: 32 + insets.bottom }]}>
-        
+
         {/* Horizontal Navigation Tabs */}
         <ScrollView
           ref={tabScrollRef}
@@ -1154,7 +1548,8 @@ export default function AccountCenter({ navigation, route }: any) {
                 onPress={() => {
                   setActiveTab(tab.id);
                   scrollToTab(tab.id);
-                }}>
+                }}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Icon
                   size={15}
                   color={
@@ -1163,8 +1558,8 @@ export default function AccountCenter({ navigation, route }: any) {
                         ? '#0D0E10'
                         : '#FFFFFF'
                       : isDark
-                      ? '#A2A6B0'
-                      : '#71747A'
+                        ? '#A2A6B0'
+                        : '#71747A'
                   }
                   style={{ marginRight: 6 }}
                 />
@@ -1207,7 +1602,8 @@ export default function AccountCenter({ navigation, route }: any) {
                 onPress={() => {
                   setActiveTab('Tax & TDS');
                   scrollToTab('Tax & TDS');
-                }}>
+                }}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.complianceBtnText}>View compliance</Text>
               </TouchableOpacity>
             </View>
@@ -1292,7 +1688,7 @@ export default function AccountCenter({ navigation, route }: any) {
                 <View style={styles.healthFill} />
               </View>
 
-              <TouchableOpacity style={styles.healthItemRow} activeOpacity={0.7}>
+              <TouchableOpacity style={styles.healthItemRow} activeOpacity={0.7} hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.healthItemTitle}>Turn on two-factor authentication</Text>
                   <Text style={styles.healthItemSub}>+25 points</Text>
@@ -1305,7 +1701,7 @@ export default function AccountCenter({ navigation, route }: any) {
 
               <View style={styles.innerDivider} />
 
-              <TouchableOpacity style={styles.healthItemRow} activeOpacity={0.7}>
+              <TouchableOpacity style={styles.healthItemRow} activeOpacity={0.7} hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.healthItemTitle}>Set an anti-phishing code</Text>
                   <Text style={styles.healthItemSub}>+15 points</Text>
@@ -1318,7 +1714,7 @@ export default function AccountCenter({ navigation, route }: any) {
 
               <View style={styles.innerDivider} />
 
-              <TouchableOpacity style={styles.healthItemRow} activeOpacity={0.7}>
+              <TouchableOpacity style={styles.healthItemRow} activeOpacity={0.7} hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.healthItemTitle}>Turn on withdrawal whitelist</Text>
                   <Text style={styles.healthItemSub}>+15 points</Text>
@@ -1333,7 +1729,7 @@ export default function AccountCenter({ navigation, route }: any) {
             {/* Recent Activity Card */}
             <View style={styles.activityHeaderRow}>
               <Text style={styles.activityHeading}>Recent activity</Text>
-              <TouchableOpacity style={styles.allLogsBtn} activeOpacity={0.7} onPress={() => {}}>
+              <TouchableOpacity style={styles.allLogsBtn} activeOpacity={0.7} onPress={() => { }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.allLogsBtnText}>All logs</Text>
               </TouchableOpacity>
             </View>
@@ -1383,7 +1779,7 @@ export default function AccountCenter({ navigation, route }: any) {
             </View>
           </>
         )}
-        
+
         {/* TAB 2: POSITIONS */}
         {activeTab === 'Positions' && (
           <>
@@ -1427,13 +1823,14 @@ export default function AccountCenter({ navigation, route }: any) {
             <View style={styles.positionsActionRow}>
               <Text style={styles.openPositionsTitle}>Open positions</Text>
               <View style={styles.positionsBtnGroup}>
-                <TouchableOpacity style={styles.closeAllBtn} activeOpacity={0.8} onPress={() => {}}>
+                <TouchableOpacity style={styles.closeAllBtn} activeOpacity={0.8} onPress={() => { }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.closeAllBtnText}>Close all</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.goTradeBtn}
                   activeOpacity={0.8}
-                  onPress={() => navigation.navigate('MainTabs', { screen: 'Trade' })}>
+                  onPress={() => navigation.navigate('MainTabs', { screen: 'Trade' })}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.goTradeBtnText}>Go to trading</Text>
                 </TouchableOpacity>
               </View>
@@ -1506,7 +1903,7 @@ export default function AccountCenter({ navigation, route }: any) {
                   </Text>
                 </View>
 
-                <TouchableOpacity style={styles.posCloseBtn} activeOpacity={0.8} onPress={() => {}}>
+                <TouchableOpacity style={styles.posCloseBtn} activeOpacity={0.8} onPress={() => { }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.posCloseBtnText}>Close</Text>
                 </TouchableOpacity>
               </View>
@@ -1517,7 +1914,7 @@ export default function AccountCenter({ navigation, route }: any) {
               <Text style={[styles.cardSectionTitle, { marginBottom: 14 }]}>
                 Margin usage by position
               </Text>
-              
+
               <View style={styles.barItemRow}>
                 <Text style={styles.barItemLabel}>BTCUSD</Text>
                 <View style={styles.barTrack}>
@@ -1580,7 +1977,7 @@ export default function AccountCenter({ navigation, route }: any) {
           </>
         )}
 
-        
+
         {/* TAB 3: SUB ACCOUNTS */}
         {activeTab === 'Sub accounts' && (
           <>
@@ -1617,7 +2014,7 @@ export default function AccountCenter({ navigation, route }: any) {
             {/* Sub accounts Header Row & Create button */}
             <View style={styles.subAccountsHeaderRow}>
               <Text style={styles.subAccountsSectionTitle}>Sub accounts</Text>
-              <TouchableOpacity style={styles.createSubBtn} activeOpacity={0.8} onPress={() => {}}>
+              <TouchableOpacity style={styles.createSubBtn} activeOpacity={0.8} onPress={() => { }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.createSubBtnText}>+ Create sub account</Text>
               </TouchableOpacity>
             </View>
@@ -1651,7 +2048,7 @@ export default function AccountCenter({ navigation, route }: any) {
                 <Text style={styles.subAccountValue}>2</Text>
               </View>
 
-              <TouchableOpacity style={styles.subAccountActionBtn} activeOpacity={0.8} onPress={() => {}}>
+              <TouchableOpacity style={styles.subAccountActionBtn} activeOpacity={0.8} onPress={() => { }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.subAccountActionBtnText}>Transfer</Text>
               </TouchableOpacity>
             </View>
@@ -1685,7 +2082,7 @@ export default function AccountCenter({ navigation, route }: any) {
                 <Text style={styles.subAccountValue}>0</Text>
               </View>
 
-              <TouchableOpacity style={styles.subAccountActionBtn} activeOpacity={0.8} onPress={() => {}}>
+              <TouchableOpacity style={styles.subAccountActionBtn} activeOpacity={0.8} onPress={() => { }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.subAccountActionBtnText}>Transfer</Text>
               </TouchableOpacity>
             </View>
@@ -1719,7 +2116,7 @@ export default function AccountCenter({ navigation, route }: any) {
                 <Text style={styles.subAccountValue}>1</Text>
               </View>
 
-              <TouchableOpacity style={styles.subAccountActionBtn} activeOpacity={0.8} onPress={() => {}}>
+              <TouchableOpacity style={styles.subAccountActionBtn} activeOpacity={0.8} onPress={() => { }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.subAccountActionBtnText}>Transfer</Text>
               </TouchableOpacity>
             </View>
@@ -1753,7 +2150,7 @@ export default function AccountCenter({ navigation, route }: any) {
                 <Text style={styles.subAccountValue}>0</Text>
               </View>
 
-              <TouchableOpacity style={styles.subAccountActionBtn} activeOpacity={0.8} onPress={() => {}}>
+              <TouchableOpacity style={styles.subAccountActionBtn} activeOpacity={0.8} onPress={() => { }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.subAccountActionBtnText}>Switch</Text>
               </TouchableOpacity>
             </View>
@@ -1768,7 +2165,7 @@ export default function AccountCenter({ navigation, route }: any) {
           </>
         )}
 
-        
+
         {/* TAB 4: TRADING BOTS */}
         {activeTab === 'Trading bots' && (
           <>
@@ -1866,7 +2263,8 @@ export default function AccountCenter({ navigation, route }: any) {
                           : b
                       )
                     );
-                  }}>
+                  }}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.subAccountActionBtnText}>
                     {bot.status === 'Running' ? 'Pause' : 'Resume'}
                   </Text>
@@ -1890,7 +2288,8 @@ export default function AccountCenter({ navigation, route }: any) {
                     <TouchableOpacity
                       style={styles.templateCreateBtn}
                       activeOpacity={0.8}
-                      onPress={() => {}}>
+                      onPress={() => { }}
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       <Text style={styles.templateCreateBtnText}>Create</Text>
                     </TouchableOpacity>
                   </View>
@@ -1900,41 +2299,71 @@ export default function AccountCenter({ navigation, route }: any) {
           </>
         )}
 
-        
+
         {/* TAB 5: PROFILE */}
         {activeTab === 'Profile' && (
           <>
             {/* Header Text */}
             <View style={styles.titleSection}>
-              <Text style={styles.overviewHeading}>Profile</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Text style={styles.overviewHeading}>Profile</Text>
+                <TouchableOpacity
+                  style={styles.secActivityRefreshBtn}
+                  activeOpacity={0.7}
+                  disabled={profileLoading}
+                  onPress={loadUserProfile}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+                  {profileLoading ? (
+                    <ActivityIndicator size="small" color={colors.accent || '#3E63DD'} />
+                  ) : (
+                    <RefreshCw size={14} color={colors.text2 || '#A1A5B0'} />
+                  )}
+                </TouchableOpacity>
+              </View>
               <Text style={styles.overviewSub}>
-                Personal details, verification and nominee.
+                Personal details & verification status.
               </Text>
             </View>
 
             {/* CARD 1: PERSONAL DETAILS */}
             <View style={styles.card}>
               <Text style={styles.cardTitle}>Personal details</Text>
-              
+
               <View style={styles.profileRowsList}>
                 <View style={styles.profileRow}>
-                  <Text style={styles.profileLabel}>Full name (as per PAN)</Text>
-                  <Text style={styles.profileValue}>Rahul Sharma</Text>
+                  <Text style={styles.profileLabel}>Full name</Text>
+                  <View style={styles.profileValueWithBtn}>
+                    <Text style={styles.profileValue}>
+                      {profile?.name || (user.name && user.name !== 'Trader' ? user.name : '—')}
+                    </Text>
+                    <TouchableOpacity
+                      style={styles.profileSmallBtn}
+                      activeOpacity={0.8}
+                      onPress={() => setChangeNameModalVisible(true)}
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+                      <Text style={styles.profileSmallBtnText}>Change</Text>
+                    </TouchableOpacity>
+                  </View>
                 </View>
 
                 <View style={styles.profileRow}>
                   <Text style={styles.profileLabel}>UID</Text>
-                  <Text style={[styles.profileValue, styles.monoText]}>48 120 993</Text>
+                  <Text style={[styles.profileValue, styles.monoText]}>
+                    {profile?.user_id || user.uid || '—'}
+                  </Text>
                 </View>
 
                 <View style={styles.profileRow}>
                   <Text style={styles.profileLabel}>Email</Text>
                   <View style={styles.profileValueWithBtn}>
-                    <Text style={styles.profileValue}>r••••••@gmail.com</Text>
+                    <Text style={styles.profileValue}>
+                      {profile?.email || user.email || '—'}
+                    </Text>
                     <TouchableOpacity
                       style={styles.profileSmallBtn}
                       activeOpacity={0.8}
-                      onPress={() => navigation.navigate('PersonalProfile')}>
+                      onPress={() => setChangeEmailModalVisible(true)}
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       <Text style={styles.profileSmallBtnText}>Change</Text>
                     </TouchableOpacity>
                   </View>
@@ -1943,16 +2372,96 @@ export default function AccountCenter({ navigation, route }: any) {
                 <View style={styles.profileRow}>
                   <Text style={styles.profileLabel}>Mobile</Text>
                   <View style={styles.profileValueWithBtn}>
-                    <Text style={styles.profileValue}>+91 98•••••210</Text>
+                    <Text style={styles.profileValue}>
+                      {profile?.mobile || user.phone || '—'}
+                    </Text>
                     <TouchableOpacity
                       style={styles.profileSmallBtn}
                       activeOpacity={0.8}
-                      onPress={() => navigation.navigate('PersonalProfile')}>
+                      onPress={() => setChangeMobileModalVisible(true)}
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       <Text style={styles.profileSmallBtnText}>Change</Text>
                     </TouchableOpacity>
                   </View>
                 </View>
 
+                <View style={styles.profileRow}>
+                  <Text style={styles.profileLabel}>Account status</Text>
+                  <View
+                    style={[
+                      styles.profileStatusPill,
+                      {
+                        backgroundColor:
+                          profile?.account_status === 'active'
+                            ? isDark
+                              ? 'rgba(0,189,132,0.14)'
+                              : 'rgba(0,135,95,0.10)'
+                            : isDark
+                              ? 'rgba(245,165,36,0.14)'
+                              : 'rgba(178,107,0,0.12)',
+                      },
+                    ]}>
+                    <View
+                      style={[
+                        styles.profileStatusDot,
+                        {
+                          backgroundColor:
+                            profile?.account_status === 'active'
+                              ? isDark
+                                ? '#00BD84'
+                                : '#00875F'
+                              : isDark
+                                ? '#F5A524'
+                                : '#B26B00',
+                        },
+                      ]}
+                    />
+                    <Text
+                      style={[
+                        styles.profileStatusPillText,
+                        {
+                          color:
+                            profile?.account_status === 'active'
+                              ? isDark
+                                ? '#00BD84'
+                                : '#00875F'
+                              : isDark
+                                ? '#F5A524'
+                                : '#B26B00',
+                        },
+                      ]}>
+                      {profile?.account_status
+                        ? profile.account_status.charAt(0).toUpperCase() +
+                        profile.account_status.slice(1)
+                        : '—'}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.profileRow}>
+                  <Text style={styles.profileLabel}>Referral code</Text>
+                  <Text style={[styles.profileValue, styles.monoText]}>
+                    {profile?.referral_code || '—'}
+                  </Text>
+                </View>
+
+                <View style={styles.profileRow}>
+                  <Text style={styles.profileLabel}>Last login</Text>
+                  <Text style={styles.profileValue}>
+                    {profile?.last_login_at
+                      ? formatActivityTimestamp(profile.last_login_at)
+                      : '—'}
+                  </Text>
+                </View>
+
+                <View style={[styles.profileRow, { borderBottomWidth: 0 }]}>
+                  <Text style={styles.profileLabel}>Member since</Text>
+                  <Text style={styles.profileValue}>
+                    {formatMemberSinceDate(profile?.created_at)}
+                  </Text>
+                </View>
+
+                {/* Commented out — fields not available in GET /user/profile yet
                 <View style={styles.profileRow}>
                   <Text style={styles.profileLabel}>PAN</Text>
                   <Text style={[styles.profileValue, styles.monoText]}>ABCPS••••K</Text>
@@ -1968,11 +2477,6 @@ export default function AccountCenter({ navigation, route }: any) {
                   <Text style={styles.profileValue}>Bengaluru, Karnataka</Text>
                 </View>
 
-                <View style={styles.profileRow}>
-                  <Text style={styles.profileLabel}>Member since</Text>
-                  <Text style={styles.profileValue}>Mar 2024</Text>
-                </View>
-
                 <View style={[styles.profileRow, { borderBottomWidth: 0 }]}>
                   <Text style={styles.profileLabel}>Telegram</Text>
                   <View style={styles.profileValueWithBtn}>
@@ -1985,128 +2489,151 @@ export default function AccountCenter({ navigation, route }: any) {
                     </TouchableOpacity>
                   </View>
                 </View>
+                */}
               </View>
             </View>
 
-            {/* CARD 2: VERIFICATION */}
+            {/* CARD 2: VERIFICATION (Dynamic from GET /user/profile) */}
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>Verification</Text>
-              
+              <Text style={styles.cardTitle}>Verification & security status</Text>
+
               <View style={styles.profileStepList}>
                 <View style={styles.profileStepItem}>
-                  <View style={[styles.profileIconDot, { backgroundColor: isDark ? 'rgba(0,189,132,0.14)' : 'rgba(0,135,95,0.10)' }]}>
-                    <CheckCircle2 size={14} color={isDark ? '#00BD84' : '#00875F'} />
+                  <View
+                    style={[
+                      styles.profileIconDot,
+                      {
+                        backgroundColor: profile?.email_verified
+                          ? isDark
+                            ? 'rgba(0,189,132,0.14)'
+                            : 'rgba(0,135,95,0.10)'
+                          : isDark
+                            ? 'rgba(245,165,36,0.14)'
+                            : 'rgba(178,107,0,0.12)',
+                      },
+                    ]}>
+                    {profile?.email_verified ? (
+                      <CheckCircle2 size={14} color={isDark ? '#00BD84' : '#00875F'} />
+                    ) : (
+                      <Clock size={14} color={isDark ? '#F5A524' : '#B26B00'} />
+                    )}
                   </View>
                   <View style={styles.profileStepTextCol}>
-                    <Text style={styles.profileStepTitle}>PAN verified</Text>
-                    <Text style={styles.profileStepSub}>NSDL · 12 Mar 2024</Text>
+                    <Text style={styles.profileStepTitle}>Email verification</Text>
+                    <Text style={styles.profileStepSub}>
+                      {profile?.email_verified ? 'Verified' : 'Not verified'}
+                    </Text>
                   </View>
                 </View>
 
                 <View style={styles.profileStepItem}>
-                  <View style={[styles.profileIconDot, { backgroundColor: isDark ? 'rgba(0,189,132,0.14)' : 'rgba(0,135,95,0.10)' }]}>
-                    <CheckCircle2 size={14} color={isDark ? '#00BD84' : '#00875F'} />
+                  <View
+                    style={[
+                      styles.profileIconDot,
+                      {
+                        backgroundColor: profile?.mobile_verified
+                          ? isDark
+                            ? 'rgba(0,189,132,0.14)'
+                            : 'rgba(0,135,95,0.10)'
+                          : isDark
+                            ? 'rgba(245,165,36,0.14)'
+                            : 'rgba(178,107,0,0.12)',
+                      },
+                    ]}>
+                    {profile?.mobile_verified ? (
+                      <CheckCircle2 size={14} color={isDark ? '#00BD84' : '#00875F'} />
+                    ) : (
+                      <Clock size={14} color={isDark ? '#F5A524' : '#B26B00'} />
+                    )}
                   </View>
                   <View style={styles.profileStepTextCol}>
-                    <Text style={styles.profileStepTitle}>Aadhaar e-KYC</Text>
-                    <Text style={styles.profileStepSub}>DigiLocker · 12 Mar 2024</Text>
+                    <Text style={styles.profileStepTitle}>Mobile verification</Text>
+                    <Text style={styles.profileStepSub}>
+                      {profile?.mobile_verified ? 'Verified' : 'Not verified'}
+                    </Text>
                   </View>
                 </View>
 
                 <View style={styles.profileStepItem}>
-                  <View style={[styles.profileIconDot, { backgroundColor: isDark ? 'rgba(0,189,132,0.14)' : 'rgba(0,135,95,0.10)' }]}>
-                    <CheckCircle2 size={14} color={isDark ? '#00BD84' : '#00875F'} />
+                  <View
+                    style={[
+                      styles.profileIconDot,
+                      {
+                        backgroundColor:
+                          profile?.kyc_status === 'approved'
+                            ? isDark
+                              ? 'rgba(0,189,132,0.14)'
+                              : 'rgba(0,135,95,0.10)'
+                            : isDark
+                              ? 'rgba(245,165,36,0.14)'
+                              : 'rgba(178,107,0,0.12)',
+                      },
+                    ]}>
+                    {profile?.kyc_status === 'approved' ? (
+                      <CheckCircle2 size={14} color={isDark ? '#00BD84' : '#00875F'} />
+                    ) : (
+                      <Clock size={14} color={isDark ? '#F5A524' : '#B26B00'} />
+                    )}
                   </View>
                   <View style={styles.profileStepTextCol}>
-                    <Text style={styles.profileStepTitle}>Video / selfie liveness</Text>
-                    <Text style={styles.profileStepSub}>12 Mar 2024</Text>
+                    <Text style={styles.profileStepTitle}>KYC verification</Text>
+                    <Text style={styles.profileStepSub}>
+                      {formatKycStatusLabel(profile?.kyc_status)}
+                    </Text>
                   </View>
                 </View>
 
                 <View style={[styles.profileStepItem, { borderBottomWidth: 0 }]}>
-                  <View style={[styles.profileIconDot, { backgroundColor: isDark ? 'rgba(245,165,36,0.14)' : 'rgba(178,107,0,0.12)' }]}>
-                    <Clock size={14} color={isDark ? '#F5A524' : '#B26B00'} />
+                  <View
+                    style={[
+                      styles.profileIconDot,
+                      {
+                        backgroundColor: profile?.two_fa_enabled
+                          ? isDark
+                            ? 'rgba(0,189,132,0.14)'
+                            : 'rgba(0,135,95,0.10)'
+                          : isDark
+                            ? 'rgba(245,165,36,0.14)'
+                            : 'rgba(178,107,0,0.12)',
+                      },
+                    ]}>
+                    {profile?.two_fa_enabled ? (
+                      <CheckCircle2 size={14} color={isDark ? '#00BD84' : '#00875F'} />
+                    ) : (
+                      <Clock size={14} color={isDark ? '#F5A524' : '#B26B00'} />
+                    )}
                   </View>
                   <View style={styles.profileStepTextCol}>
-                    <Text style={styles.profileStepTitle}>Periodic re-KYC due</Text>
-                    <Text style={styles.profileStepSub}>Mar 2027 · we’ll remind you 30 days before</Text>
+                    <Text style={styles.profileStepTitle}>Two-factor authentication (2FA)</Text>
+                    <Text style={styles.profileStepSub}>
+                      {profile?.two_fa_enabled ? 'Enabled' : 'Disabled'}
+                      {profile?.withdrawal_password_set
+                        ? ' · Withdrawal password set'
+                        : ' · Withdrawal password not set'}
+                    </Text>
                   </View>
                 </View>
               </View>
             </View>
 
-            {/* CARD 3: NOMINEE */}
+            {/* Commented out — static mock PAN/Aadhaar/Liveness, Nominee & Linked bank accounts (APIs not integrated yet)
             <View style={styles.card}>
-              <View style={styles.cardHeaderWithBtn}>
-                <Text style={styles.cardTitle}>Nominee</Text>
-                <TouchableOpacity
-                  style={styles.profileSmallBtn}
-                  activeOpacity={0.8}
-                  onPress={() => setAcNomineeAdded(!acNomineeAdded)}>
-                  <Text style={styles.profileSmallBtnText}>
-                    {acNomineeAdded ? 'Edit nominee' : '+ Add nominee'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-
-              {acNomineeAdded ? (
-                <View style={[styles.nomineeBox, { backgroundColor: isDark ? '#1C1D21' : '#FAFAFA' }]}>
-                  <View style={styles.nomineeRow}>
-                    <View style={[styles.profileIconDot, { backgroundColor: isDark ? 'rgba(0,189,132,0.14)' : 'rgba(0,135,95,0.10)' }]}>
-                      <Users size={13} color={isDark ? '#00BD84' : '#00875F'} />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.nomineeName}>Priya Sharma</Text>
-                      <Text style={styles.nomineeRel}>Spouse · Verified</Text>
-                    </View>
-                  </View>
-                </View>
-              ) : (
-                <Text style={styles.nomineeDesc}>
-                  Add a nominee so your funds reach your family without a court process. Recommended for every Indian investor.
-                </Text>
-              )}
+              <Text style={styles.cardTitle}>Verification</Text>
+              ...
             </View>
-
-            {/* CARD 4: LINKED BANK ACCOUNTS */}
             <View style={styles.card}>
-              <View style={styles.cardHeaderWithBtn}>
-                <Text style={styles.cardTitle}>Linked bank accounts</Text>
-                <TouchableOpacity
-                  style={styles.profileSmallBtn}
-                  activeOpacity={0.8}
-                  onPress={() => navigation.navigate('Wallet', { initialTab: 'bank' })}>
-                  <Text style={styles.profileSmallBtnText}>Manage</Text>
-                </TouchableOpacity>
-              </View>
-
-              <View style={styles.profileRowsList}>
-                <View style={styles.profileRow}>
-                  <View style={styles.bankNameCol}>
-                    <Building2 size={15} color={colors.text2 || '#555A65'} style={{ marginRight: 8 }} />
-                    <Text style={styles.profileValue}>HDFC Bank ••4321</Text>
-                  </View>
-                  <View style={[styles.profileStatusPill, { backgroundColor: isDark ? 'rgba(0,189,132,0.14)' : 'rgba(0,135,95,0.10)' }]}>
-                    <View style={[styles.profileStatusDot, { backgroundColor: isDark ? '#00BD84' : '#00875F' }]} />
-                    <Text style={[styles.profileStatusPillText, { color: isDark ? '#00BD84' : '#00875F' }]}>Primary · verified</Text>
-                  </View>
-                </View>
-
-                <View style={[styles.profileRow, { borderBottomWidth: 0 }]}>
-                  <View style={styles.bankNameCol}>
-                    <Building2 size={15} color={colors.text2 || '#555A65'} style={{ marginRight: 8 }} />
-                    <Text style={styles.profileValue}>SBI ••1103</Text>
-                  </View>
-                  <View style={[styles.profileStatusPill, { backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(22,23,27,0.06)' }]}>
-                    <Text style={[styles.profileStatusPillText, { color: colors.text3 || '#71747A' }]}>Verified</Text>
-                  </View>
-                </View>
-              </View>
+              <Text style={styles.cardTitle}>Nominee</Text>
+              ...
             </View>
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Linked bank accounts</Text>
+              ...
+            </View>
+            */}
           </>
         )}
 
-        
+
         {/* TAB 6: PREFERENCES */}
         {activeTab === 'Preferences' && (
           <>
@@ -2141,7 +2668,8 @@ export default function AccountCenter({ navigation, route }: any) {
                         }
                       },
                     })
-                  }>
+                  }
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.dropdownValue}>{isDark ? 'Dark' : 'Light'}</Text>
                   <ChevronDown size={16} color={colors.text3 || '#71747A'} />
                 </TouchableOpacity>
@@ -2161,7 +2689,8 @@ export default function AccountCenter({ navigation, route }: any) {
                       selected: prefLang,
                       onSelect: (val) => setPrefLang(val),
                     })
-                  }>
+                  }
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.dropdownValue}>{prefLang}</Text>
                   <ChevronDown size={16} color={colors.text3 || '#71747A'} />
                 </TouchableOpacity>
@@ -2181,7 +2710,8 @@ export default function AccountCenter({ navigation, route }: any) {
                       selected: prefCurrency,
                       onSelect: (val) => setPrefCurrency(val),
                     })
-                  }>
+                  }
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.dropdownValue}>{prefCurrency}</Text>
                   <ChevronDown size={16} color={colors.text3 || '#71747A'} />
                 </TouchableOpacity>
@@ -2207,7 +2737,8 @@ export default function AccountCenter({ navigation, route }: any) {
                       selected: prefTimezone,
                       onSelect: (val) => setPrefTimezone(val),
                     })
-                  }>
+                  }
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.dropdownValue}>{prefTimezone}</Text>
                   <ChevronDown size={16} color={colors.text3 || '#71747A'} />
                 </TouchableOpacity>
@@ -2231,7 +2762,8 @@ export default function AccountCenter({ navigation, route }: any) {
                       tradeLayout === 'Simple' && styles.segmentedBtnActive,
                     ]}
                     activeOpacity={0.8}
-                    onPress={() => setTradeLayout('Simple')}>
+                    onPress={() => setTradeLayout('Simple')}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text
                       style={[
                         styles.segmentedBtnText,
@@ -2246,7 +2778,8 @@ export default function AccountCenter({ navigation, route }: any) {
                       tradeLayout === 'Pro' && styles.segmentedBtnActive,
                     ]}
                     activeOpacity={0.8}
-                    onPress={() => setTradeLayout('Pro')}>
+                    onPress={() => setTradeLayout('Pro')}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text
                       style={[
                         styles.segmentedBtnText,
@@ -2272,7 +2805,8 @@ export default function AccountCenter({ navigation, route }: any) {
                       selected: tradeLeverage,
                       onSelect: (val) => setTradeLeverage(val),
                     })
-                  }>
+                  }
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.dropdownValue}>{tradeLeverage}</Text>
                   <ChevronDown size={16} color={colors.text3 || '#71747A'} />
                 </TouchableOpacity>
@@ -2292,7 +2826,8 @@ export default function AccountCenter({ navigation, route }: any) {
                       selected: tradeMarginMode,
                       onSelect: (val) => setTradeMarginMode(val),
                     })
-                  }>
+                  }
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.dropdownValue}>{tradeMarginMode}</Text>
                   <ChevronDown size={16} color={colors.text3 || '#71747A'} />
                 </TouchableOpacity>
@@ -2310,7 +2845,8 @@ export default function AccountCenter({ navigation, route }: any) {
                     confirmOrder && styles.toggleTrackActive,
                   ]}
                   activeOpacity={0.8}
-                  onPress={() => setConfirmOrder(!confirmOrder)}>
+                  onPress={() => setConfirmOrder(!confirmOrder)}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View
                     style={[
                       styles.toggleKnob,
@@ -2331,7 +2867,8 @@ export default function AccountCenter({ navigation, route }: any) {
                     suggestStopLoss && styles.toggleTrackActive,
                   ]}
                   activeOpacity={0.8}
-                  onPress={() => setSuggestStopLoss(!suggestStopLoss)}>
+                  onPress={() => setSuggestStopLoss(!suggestStopLoss)}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View
                     style={[
                       styles.toggleKnob,
@@ -2352,7 +2889,8 @@ export default function AccountCenter({ navigation, route }: any) {
                     keyboardShortcuts && styles.toggleTrackActive,
                   ]}
                   activeOpacity={0.8}
-                  onPress={() => setKeyboardShortcuts(!keyboardShortcuts)}>
+                  onPress={() => setKeyboardShortcuts(!keyboardShortcuts)}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View
                     style={[
                       styles.toggleKnob,
@@ -2373,7 +2911,8 @@ export default function AccountCenter({ navigation, route }: any) {
                     bracketOrders && styles.toggleTrackActive,
                   ]}
                   activeOpacity={0.8}
-                  onPress={() => setBracketOrders(!bracketOrders)}>
+                  onPress={() => setBracketOrders(!bracketOrders)}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View
                     style={[
                       styles.toggleKnob,
@@ -2394,7 +2933,8 @@ export default function AccountCenter({ navigation, route }: any) {
                     reduceOnlyClose && styles.toggleTrackActive,
                   ]}
                   activeOpacity={0.8}
-                  onPress={() => setReduceOnlyClose(!reduceOnlyClose)}>
+                  onPress={() => setReduceOnlyClose(!reduceOnlyClose)}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View
                     style={[
                       styles.toggleKnob,
@@ -2413,7 +2953,8 @@ export default function AccountCenter({ navigation, route }: any) {
                 <TouchableOpacity
                   style={styles.simpleModeBtn}
                   activeOpacity={0.7}
-                  onPress={() => setTradeLayout(tradeLayout === 'Simple' ? 'Pro' : 'Simple')}>
+                  onPress={() => setTradeLayout(tradeLayout === 'Simple' ? 'Pro' : 'Simple')}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.simpleModeBtnText}>
                     {tradeLayout === 'Simple' ? 'Switch to Pro' : 'Switch to Simple'}
                   </Text>
@@ -2421,7 +2962,8 @@ export default function AccountCenter({ navigation, route }: any) {
                 <TouchableOpacity
                   style={styles.simpleModeBtn}
                   activeOpacity={0.7}
-                  onPress={resetSimpleFeatures}>
+                  onPress={resetSimpleFeatures}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.simpleModeBtnText}>Reset to recommended</Text>
                 </TouchableOpacity>
               </View>
@@ -2452,7 +2994,8 @@ export default function AccountCenter({ navigation, route }: any) {
                             isFeatureOn && styles.toggleTrackActive,
                           ]}
                           activeOpacity={0.8}
-                          onPress={() => toggleSimpleFeature(item.id)}>
+                          onPress={() => toggleSimpleFeature(item.id)}
+                          hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                           <View
                             style={[
                               styles.toggleKnob,
@@ -2501,7 +3044,8 @@ export default function AccountCenter({ navigation, route }: any) {
                         row.push && (row.pushLocked ? styles.matrixCheckboxLocked : styles.matrixCheckboxActive),
                       ]}
                       activeOpacity={row.pushLocked ? 1 : 0.7}
-                      onPress={() => toggleMatrixCell(row.id, 'push')}>
+                      onPress={() => toggleMatrixCell(row.id, 'push')}
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       {row.push && <Check size={12} color="#FFFFFF" strokeWidth={3} />}
                     </TouchableOpacity>
                   </View>
@@ -2514,7 +3058,8 @@ export default function AccountCenter({ navigation, route }: any) {
                         row.email && (row.emailLocked ? styles.matrixCheckboxLocked : styles.matrixCheckboxActive),
                       ]}
                       activeOpacity={row.emailLocked ? 1 : 0.7}
-                      onPress={() => toggleMatrixCell(row.id, 'email')}>
+                      onPress={() => toggleMatrixCell(row.id, 'email')}
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       {row.email && <Check size={12} color="#FFFFFF" strokeWidth={3} />}
                     </TouchableOpacity>
                   </View>
@@ -2527,7 +3072,8 @@ export default function AccountCenter({ navigation, route }: any) {
                         row.sms && (row.smsLocked ? styles.matrixCheckboxLocked : styles.matrixCheckboxActive),
                       ]}
                       activeOpacity={row.smsLocked ? 1 : 0.7}
-                      onPress={() => toggleMatrixCell(row.id, 'sms')}>
+                      onPress={() => toggleMatrixCell(row.id, 'sms')}
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       {row.sms && <Check size={12} color="#FFFFFF" strokeWidth={3} />}
                     </TouchableOpacity>
                   </View>
@@ -2540,7 +3086,8 @@ export default function AccountCenter({ navigation, route }: any) {
                         row.telegram && (row.telegramLocked ? styles.matrixCheckboxLocked : styles.matrixCheckboxActive),
                       ]}
                       activeOpacity={row.telegramLocked ? 1 : 0.7}
-                      onPress={() => toggleMatrixCell(row.id, 'telegram')}>
+                      onPress={() => toggleMatrixCell(row.id, 'telegram')}
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       {row.telegram && <Check size={12} color="#FFFFFF" strokeWidth={3} />}
                     </TouchableOpacity>
                   </View>
@@ -2556,7 +3103,8 @@ export default function AccountCenter({ navigation, route }: any) {
                 <TouchableOpacity
                   style={[styles.toggleTrack, notifSound && styles.toggleTrackActive]}
                   activeOpacity={0.8}
-                  onPress={() => setNotifSound(!notifSound)}>
+                  onPress={() => setNotifSound(!notifSound)}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View style={[styles.toggleKnob, notifSound && styles.toggleKnobActive]} />
                 </TouchableOpacity>
               </View>
@@ -2569,7 +3117,8 @@ export default function AccountCenter({ navigation, route }: any) {
                 <TouchableOpacity
                   style={[styles.toggleTrack, notifQuiet && styles.toggleTrackActive]}
                   activeOpacity={0.8}
-                  onPress={() => setNotifQuiet(!notifQuiet)}>
+                  onPress={() => setNotifQuiet(!notifQuiet)}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View style={[styles.toggleKnob, notifQuiet && styles.toggleKnobActive]} />
                 </TouchableOpacity>
               </View>
@@ -2577,7 +3126,7 @@ export default function AccountCenter({ navigation, route }: any) {
           </>
         )}
 
-        
+
         {/* ============================================================== */}
         {/* TAB 7: SECURITY */}
         {/* ============================================================== */}
@@ -2625,7 +3174,8 @@ export default function AccountCenter({ navigation, route }: any) {
                   setTwoFaError(null);
                   setTwoFaCode('');
                   setTwoFaModalVisible(true);
-                }}>
+                }}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.secRowLabel}>Two-factor authentication</Text>
                 <View style={styles.secRowRightCol}>
                   <View
@@ -2645,7 +3195,7 @@ export default function AccountCenter({ navigation, route }: any) {
                 </View>
               </TouchableOpacity>
 
-              {/* 2. Change password */}
+              {/* 2. Change MPIN */}
               <TouchableOpacity
                 style={styles.secActionRow}
                 activeOpacity={0.7}
@@ -2655,8 +3205,9 @@ export default function AccountCenter({ navigation, route }: any) {
                   setNewPw('');
                   setCfPw('');
                   setPwModalVisible(true);
-                }}>
-                <Text style={styles.secRowLabel}>Change password</Text>
+                }}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+                <Text style={styles.secRowLabel}>Change MPIN</Text>
                 <ChevronRight size={15} color={colors.text3 || '#71747A'} />
               </TouchableOpacity>
 
@@ -2664,7 +3215,8 @@ export default function AccountCenter({ navigation, route }: any) {
               <TouchableOpacity
                 style={styles.secActionRow}
                 activeOpacity={0.7}
-                onPress={() => setDevicesModalVisible(true)}>
+                onPress={() => setDevicesModalVisible(true)}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.secRowLabel}>Logged-in devices ({devicesList.length})</Text>
                 <ChevronRight size={15} color={colors.text3 || '#71747A'} />
               </TouchableOpacity>
@@ -2673,7 +3225,8 @@ export default function AccountCenter({ navigation, route }: any) {
               <TouchableOpacity
                 style={[styles.secActionRow, styles.secActionRowNoBorder]}
                 activeOpacity={0.7}
-                onPress={() => setActiveTab('API keys')}>
+                onPress={() => setActiveTab('API keys')}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.secRowLabel}>API keys</Text>
                 <ChevronRight size={15} color={colors.text3 || '#71747A'} />
               </TouchableOpacity>
@@ -2685,23 +3238,71 @@ export default function AccountCenter({ navigation, route }: any) {
                 <Text style={styles.cardTitle}>Withdrawal protection</Text>
               </View>
 
+              {/* Withdrawal password (PIN) */}
+              <TouchableOpacity
+                style={styles.prefToggleRow}
+                activeOpacity={0.75}
+                onPress={() => setWithdrawalPinModalVisible(true)}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+                <View style={styles.prefTextCol}>
+                  <Text style={styles.prefLabel}>Withdrawal password</Text>
+                  <Text style={styles.prefSub}>
+                    {profile?.withdrawal_password_set
+                      ? '6-digit PIN enabled · Protects every withdrawal'
+                      : 'Set a 6-digit PIN to secure your withdrawals'}
+                  </Text>
+                </View>
+                <View style={styles.secRowRightCol}>
+                  <View
+                    style={[
+                      styles.secBadge,
+                      profile?.withdrawal_password_set ? styles.secBadgeGood : styles.secBadgeBad,
+                    ]}>
+                    <Text
+                      style={[
+                        styles.secBadgeText,
+                        profile?.withdrawal_password_set
+                          ? styles.secBadgeTextGood
+                          : styles.secBadgeTextBad,
+                      ]}>
+                      {profile?.withdrawal_password_set ? 'SET · CHANGE' : 'OFF · SET PIN'}
+                    </Text>
+                  </View>
+                  <ChevronRight size={15} color={colors.text3 || '#71747A'} />
+                </View>
+              </TouchableOpacity>
+
               {/* Anti-phishing code */}
-              <View style={styles.prefToggleRow}>
+              <TouchableOpacity
+                style={styles.prefToggleRow}
+                activeOpacity={0.75}
+                onPress={() => setAntiPhishingModalVisible(true)}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <View style={styles.prefTextCol}>
                   <Text style={styles.prefLabel}>Anti-phishing code</Text>
-                  <Text style={styles.prefSub}>Shown in every real email from us</Text>
+                  <Text style={styles.prefSub}>
+                    {profile?.anti_phishing_code
+                      ? `Code: ${profile.anti_phishing_code} · Shown in every real email`
+                      : 'Shown in every real email from us'}
+                  </Text>
                 </View>
-                <TouchableOpacity
-                  style={[styles.toggleTrack, antiPhishingEnabled && styles.toggleTrackActive]}
-                  activeOpacity={0.8}
-                  onPress={() => {
-                    const next = !antiPhishingEnabled;
-                    setAntiPhishingEnabled(next);
-                    showToast(next ? 'Anti-phishing code enabled' : 'Anti-phishing code turned off');
-                  }}>
-                  <View style={[styles.toggleKnob, antiPhishingEnabled && styles.toggleKnobActive]} />
-                </TouchableOpacity>
-              </View>
+                <View style={styles.secRowRightCol}>
+                  <View
+                    style={[
+                      styles.secBadge,
+                      profile?.anti_phishing_code ? styles.secBadgeGood : styles.secBadgeBad,
+                    ]}>
+                    <Text
+                      style={[
+                        styles.secBadgeText,
+                        profile?.anti_phishing_code ? styles.secBadgeTextGood : styles.secBadgeTextBad,
+                      ]}>
+                      {profile?.anti_phishing_code ? 'SET · CHANGE' : 'OFF · SET'}
+                    </Text>
+                  </View>
+                  <ChevronRight size={15} color={colors.text3 || '#71747A'} />
+                </View>
+              </TouchableOpacity>
 
               {/* Withdrawal address whitelist */}
               <View style={styles.prefToggleRow}>
@@ -2716,7 +3317,8 @@ export default function AccountCenter({ navigation, route }: any) {
                     const next = !whitelistEnabled;
                     setWhitelistEnabled(next);
                     showToast(next ? 'Address whitelist enabled' : 'Address whitelist turned off');
-                  }}>
+                  }}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View style={[styles.toggleKnob, whitelistEnabled && styles.toggleKnobActive]} />
                 </TouchableOpacity>
               </View>
@@ -2730,7 +3332,8 @@ export default function AccountCenter({ navigation, route }: any) {
                 <TouchableOpacity
                   style={[styles.toggleTrack, styles.toggleTrackActive]}
                   activeOpacity={0.8}
-                  onPress={() => showToast('This lock is always on for your safety')}>
+                  onPress={() => showToast('This lock is always on for your safety')}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View style={[styles.toggleKnob, styles.toggleKnobActive]} />
                 </TouchableOpacity>
               </View>
@@ -2748,7 +3351,8 @@ export default function AccountCenter({ navigation, route }: any) {
                     const next = !passkeyEnabled;
                     setPasskeyEnabled(next);
                     showToast(next ? 'Passkey sign-in enabled' : 'Passkey turned off');
-                  }}>
+                  }}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View style={[styles.toggleKnob, passkeyEnabled && styles.toggleKnobActive]} />
                 </TouchableOpacity>
               </View>
@@ -2765,74 +3369,173 @@ export default function AccountCenter({ navigation, route }: any) {
                     const next = !emailLoginEnabled;
                     setEmailLoginEnabled(next);
                     showToast(next ? 'Email notifications enabled' : 'Email notifications turned off');
-                  }}>
+                  }}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View style={[styles.toggleKnob, emailLoginEnabled && styles.toggleKnobActive]} />
                 </TouchableOpacity>
               </View>
             </View>
 
-            {/* CARD 3: LOGIN HISTORY */}
+            {/* CARD 3: LOGIN HISTORY / SECURITY ACTIVITY */}
             <View style={styles.card}>
               <View style={styles.secLoginHeaderRow}>
-                <Text style={styles.cardTitle}>Login history</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Text style={styles.cardTitle}>Login history</Text>
+                  <TouchableOpacity
+                    style={styles.secActivityRefreshBtn}
+                    activeOpacity={0.7}
+                    disabled={activityLoading}
+                    onPress={() => loadSecurityActivity(1, activityFilter, false)}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+                    <RefreshCw size={13} color={colors.text2 || '#A1A5B0'} />
+                  </TouchableOpacity>
+                </View>
                 <TouchableOpacity
                   style={styles.secLogoutAllBtn}
                   activeOpacity={0.7}
-                  onPress={() => {
-                    setDevicesList(devicesList.filter(d => d.cur));
-                    showToast('All other devices logged out');
-                  }}>
-                  <Text style={styles.secLogoutAllBtnText}>Log out all other devices</Text>
+                  disabled={revokingOtherDevices}
+                  onPress={handleLogoutAllOtherDevices}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+                  <Text style={styles.secLogoutAllBtnText}>
+                    {revokingOtherDevices ? 'Logging out...' : 'Log out all other devices'}
+                  </Text>
                 </TouchableOpacity>
               </View>
 
-              {LOGIN_HISTORY_DATA.map((item, index) => (
-                <View
-                  key={index}
-                  style={[
-                    styles.secLoginItem,
-                    index === LOGIN_HISTORY_DATA.length - 1 && styles.secLoginItemNoBorder,
-                  ]}>
-                  <Text style={styles.secLoginTime}>{item.time}</Text>
-
-                  <View style={styles.secLoginDetailRow}>
-                    <Text style={styles.secLoginDetailLabel}>Device</Text>
-                    <Text style={styles.secLoginDetailVal}>{item.device}</Text>
-                  </View>
-
-                  <View style={styles.secLoginDetailRow}>
-                    <Text style={styles.secLoginDetailLabel}>IP</Text>
-                    <Text style={[styles.secLoginDetailVal, styles.monoText]}>{item.ip}</Text>
-                  </View>
-
-                  <View style={styles.secLoginDetailRow}>
-                    <Text style={styles.secLoginDetailLabel}>Location</Text>
-                    <Text style={styles.secLoginDetailVal}>{item.location}</Text>
-                  </View>
-
-                  <View style={styles.secLoginDetailRow}>
-                    <Text style={styles.secLoginDetailLabel}>Status</Text>
-                    <View
+              <View style={styles.secActivityFilterRow}>
+                {[
+                  { id: 'login' as const, label: 'Logins' },
+                  { id: 'all' as const, label: 'All activity' },
+                  { id: 'login_failed' as const, label: 'Failed' },
+                ].map((chip) => {
+                  const active = activityFilter === chip.id;
+                  return (
+                    <TouchableOpacity
+                      key={chip.id}
                       style={[
-                        styles.secBadge,
-                        item.status === 'Success' ? styles.secBadgeGood : styles.secBadgeBad,
-                      ]}>
+                        styles.secActivityFilterChip,
+                        active && styles.secActivityFilterChipActive,
+                      ]}
+                      activeOpacity={0.75}
+                      onPress={() => setActivityFilter(chip.id)}
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       <Text
                         style={[
-                          styles.secBadgeText,
-                          item.status === 'Success' ? styles.secBadgeTextGood : styles.secBadgeTextBad,
+                          styles.secActivityFilterText,
+                          active && styles.secActivityFilterTextActive,
                         ]}>
-                        {item.status}
+                        {chip.label}
                       </Text>
-                    </View>
-                  </View>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              {activityLoading && activityItems.length === 0 ? (
+                <View style={styles.secActivityStateBox}>
+                  <ActivityIndicator size="small" color={colors.accent || '#3E63DD'} />
+                  <Text style={styles.secActivityStateText}>Loading security activity...</Text>
                 </View>
-              ))}
+              ) : activityError && activityItems.length === 0 ? (
+                <View style={styles.secActivityStateBox}>
+                  <Text style={styles.secActivityStateText}>{activityError}</Text>
+                  <TouchableOpacity
+                    style={styles.secLoadMoreBtn}
+                    activeOpacity={0.75}
+                    onPress={() => loadSecurityActivity(1, activityFilter, false)}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+                    <Text style={styles.secLoadMoreText}>Retry</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : activityItems.length === 0 ? (
+                <View style={styles.secActivityStateBox}>
+                  <Text style={styles.secActivityStateText}>No security activity found.</Text>
+                </View>
+              ) : (
+                <>
+                  {activityItems.map((item, index) => {
+                    const statusMeta = getActivityStatusMeta(item.type);
+                    return (
+                      <View
+                        key={`${item.created_at}-${item.type}-${index}`}
+                        style={[
+                          styles.secLoginItem,
+                          index === activityItems.length - 1 &&
+                          activityItems.length >= activityTotal &&
+                          styles.secLoginItemNoBorder,
+                        ]}>
+                        <Text style={styles.secLoginTime}>
+                          {formatActivityTimestamp(item.created_at)}
+                        </Text>
+
+                        <View style={styles.secLoginDetailRow}>
+                          <Text style={styles.secLoginDetailLabel}>Device</Text>
+                          <Text style={styles.secLoginDetailVal}>
+                            {item.device || 'Unknown device'}
+                          </Text>
+                        </View>
+
+                        <View style={styles.secLoginDetailRow}>
+                          <Text style={styles.secLoginDetailLabel}>IP</Text>
+                          <Text style={[styles.secLoginDetailVal, styles.monoText]}>
+                            {item.ip || '—'}
+                          </Text>
+                        </View>
+
+                        <View style={styles.secLoginDetailRow}>
+                          <Text style={styles.secLoginDetailLabel}>Location</Text>
+                          <Text style={styles.secLoginDetailVal}>
+                            {item.location || '—'}
+                          </Text>
+                        </View>
+
+                        <View style={styles.secLoginDetailRow}>
+                          <Text style={styles.secLoginDetailLabel}>Status</Text>
+                          <View
+                            style={[
+                              styles.secBadge,
+                              statusMeta.isBad ? styles.secBadgeBad : styles.secBadgeGood,
+                            ]}>
+                            <Text
+                              style={[
+                                styles.secBadgeText,
+                                statusMeta.isBad
+                                  ? styles.secBadgeTextBad
+                                  : styles.secBadgeTextGood,
+                              ]}>
+                              {statusMeta.label}
+                            </Text>
+                          </View>
+                        </View>
+                      </View>
+                    );
+                  })}
+
+                  {activityItems.length < activityTotal && (
+                    <TouchableOpacity
+                      style={styles.secLoadMoreBtn}
+                      activeOpacity={0.75}
+                      disabled={activityLoadingMore}
+                      onPress={() =>
+                        loadSecurityActivity(activityPage + 1, activityFilter, true)
+                      }
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+                      {activityLoadingMore ? (
+                        <ActivityIndicator size="small" color={colors.accent || '#3E63DD'} />
+                      ) : (
+                        <Text style={styles.secLoadMoreText}>
+                          Load more ({activityItems.length} of {activityTotal})
+                        </Text>
+                      )}
+                    </TouchableOpacity>
+                  )}
+                </>
+              )}
             </View>
           </>
         )}
 
-        
+
         {/* ============================================================== */}
         {/* TAB 8: API KEYS */}
         {/* ============================================================== */}
@@ -2879,7 +3582,8 @@ export default function AccountCenter({ navigation, route }: any) {
                       setTwoFaModalVisible(true);
                       showToast('Turn on 2FA to create API keys');
                     }
-                  }}>
+                  }}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.apiCreateKeyBtnText}>+ Create API key</Text>
                 </TouchableOpacity>
               </View>
@@ -2931,7 +3635,8 @@ export default function AccountCenter({ navigation, route }: any) {
                       onPress={() => {
                         setApiKeysList(apiKeysList.filter(k => k.id !== item.id));
                         showToast('Key deleted');
-                      }}>
+                      }}
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       <Text style={styles.apiKeyDeleteBtnText}>Delete</Text>
                     </TouchableOpacity>
                   </View>
@@ -2972,7 +3677,8 @@ export default function AccountCenter({ navigation, route }: any) {
                 <TouchableOpacity
                   style={styles.apiOpenBtn}
                   activeOpacity={0.7}
-                  onPress={() => showToast('Opening docs')}>
+                  onPress={() => showToast('Opening docs')}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.apiOpenBtnText}>Open</Text>
                 </TouchableOpacity>
               </View>
@@ -2983,7 +3689,8 @@ export default function AccountCenter({ navigation, route }: any) {
                 <TouchableOpacity
                   style={styles.apiCodeBadge}
                   activeOpacity={0.7}
-                  onPress={() => showToast('Copied: pip install moonx')}>
+                  onPress={() => showToast('Copied: pip install moonx')}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.apiCodeText}>pip install moonx</Text>
                 </TouchableOpacity>
               </View>
@@ -2997,7 +3704,8 @@ export default function AccountCenter({ navigation, route }: any) {
                 <TouchableOpacity
                   style={styles.apiOpenBtn}
                   activeOpacity={0.7}
-                  onPress={() => showToast('Opening testnet')}>
+                  onPress={() => showToast('Opening testnet')}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.apiOpenBtnText}>Open</Text>
                 </TouchableOpacity>
               </View>
@@ -3042,7 +3750,8 @@ export default function AccountCenter({ navigation, route }: any) {
                       onPress={() => {
                         setSelectedLogFilter(f);
                         scrollToLogFilter(f);
-                      }}>
+                      }}
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       <Text
                         style={[
                           styles.logFilterText,
@@ -3058,7 +3767,8 @@ export default function AccountCenter({ navigation, route }: any) {
               <TouchableOpacity
                 style={styles.downloadStatementBtn}
                 activeOpacity={0.7}
-                onPress={() => showToast('Statement downloaded (CSV)')}>
+                onPress={() => showToast('Statement downloaded (CSV)')}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.downloadStatementBtnText}>Download statement</Text>
               </TouchableOpacity>
             </View>
@@ -3188,7 +3898,8 @@ export default function AccountCenter({ navigation, route }: any) {
                         onPress={() => {
                           setSelectedTaxFy(fy);
                           scrollToTaxFy(fy);
-                        }}>
+                        }}
+                        hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text
                           style={[
                             styles.logFilterText,
@@ -3205,14 +3916,16 @@ export default function AccountCenter({ navigation, route }: any) {
                   <TouchableOpacity
                     style={styles.downloadStatementBtn}
                     activeOpacity={0.7}
-                    onPress={() => showToast('All Form 16A certificates emailed')}>
+                    onPress={() => showToast('All Form 16A certificates emailed')}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.downloadStatementBtnText}>Form 16A (all quarters)</Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
                     style={styles.taxPrimaryActionBtn}
                     activeOpacity={0.7}
-                    onPress={() => showToast('Schedule VDA (ITR-2/3) CSV downloaded')}>
+                    onPress={() => showToast('Schedule VDA (ITR-2/3) CSV downloaded')}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.taxPrimaryActionBtnText}>Download ITR Schedule VDA</Text>
                   </TouchableOpacity>
                 </View>
@@ -3278,7 +3991,8 @@ export default function AccountCenter({ navigation, route }: any) {
                         key={m.month}
                         style={styles.taxBarCol}
                         activeOpacity={0.8}
-                        onPress={() => setSelectedTdsBarIndex(isSelected ? null : idx)}>
+                        onPress={() => setSelectedTdsBarIndex(isSelected ? null : idx)}
+                        hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <View style={styles.taxBarTrack}>
                           {hasValue && (
                             <View
@@ -3402,7 +4116,8 @@ export default function AccountCenter({ navigation, route }: any) {
                         <TouchableOpacity
                           style={styles.certDownloadBtn}
                           activeOpacity={0.7}
-                          onPress={() => showToast(`Downloading Form 16A ${cert.quarter}`)}>
+                          onPress={() => showToast(`Downloading Form 16A ${cert.quarter}`)}
+                          hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                           <Text style={styles.certDownloadBtnText}>Form 16A</Text>
                         </TouchableOpacity>
                       </View>
@@ -3498,7 +4213,8 @@ export default function AccountCenter({ navigation, route }: any) {
                   <TouchableOpacity
                     style={styles.fiuPillBtn}
                     activeOpacity={0.7}
-                    onPress={() => showToast('Declaration form opened')}>
+                    onPress={() => showToast('Declaration form opened')}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.fiuPillBtnText}>Update</Text>
                   </TouchableOpacity>
                 </View>
@@ -3543,7 +4259,8 @@ export default function AccountCenter({ navigation, route }: any) {
                 <TouchableOpacity
                   style={styles.fiuHeaderAddBtn}
                   activeOpacity={0.7}
-                  onPress={() => showToast('Add beneficiary: name, relationship and wallet type are required by the travel rule')}>
+                  onPress={() => showToast('Add beneficiary: name, relationship and wallet type are required by the travel rule')}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.fiuHeaderAddBtnText}>+ Add</Text>
                 </TouchableOpacity>
               </View>
@@ -3616,7 +4333,8 @@ export default function AccountCenter({ navigation, route }: any) {
                   <TouchableOpacity
                     style={styles.fiuPillBtn}
                     activeOpacity={0.7}
-                    onPress={() => showToast('Raise ticket')}>
+                    onPress={() => showToast('Raise ticket')}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.fiuPillBtnText}>Raise ticket</Text>
                   </TouchableOpacity>
                 </View>
@@ -3635,7 +4353,8 @@ export default function AccountCenter({ navigation, route }: any) {
                     idx > 0 && styles.fiuDocDivider,
                   ]}
                   activeOpacity={0.7}
-                  onPress={() => showToast(`Opening ${doc.label}`)}>
+                  onPress={() => showToast(`Opening ${doc.label}`)}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View style={styles.fiuDocTextCol}>
                     <Text style={styles.fiuDocLabel}>{doc.label}</Text>
                     {!!doc.sub && <Text style={styles.fiuDocSub}>{doc.sub}</Text>}
@@ -3708,7 +4427,8 @@ export default function AccountCenter({ navigation, route }: any) {
                 <TouchableOpacity
                   style={styles.porVerifyBtn}
                   activeOpacity={0.7}
-                  onPress={() => showToast('✓ Your balance is included in the 01 Oct 2026 Merkle root')}>
+                  onPress={() => showToast('✓ Your balance is included in the 01 Oct 2026 Merkle root')}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.porVerifyBtnText}>Verify now</Text>
                 </TouchableOpacity>
               </View>
@@ -3816,7 +4536,8 @@ export default function AccountCenter({ navigation, route }: any) {
                       leverage: limitsData.find(x => x.label === 'Max leverage')?.val || '25×',
                     });
                     setEditLimitsModalVisible(true);
-                  }}>
+                  }}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.riskEditBtnText}>Edit limits</Text>
                 </TouchableOpacity>
               </View>
@@ -3848,7 +4569,8 @@ export default function AccountCenter({ navigation, route }: any) {
                 <TouchableOpacity
                   activeOpacity={0.8}
                   onPress={() => setRealityCheck(!realityCheck)}
-                  style={[styles.toggleTrack, realityCheck && styles.toggleTrackActive]}>
+                  style={[styles.toggleTrack, realityCheck && styles.toggleTrackActive]}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View style={[styles.toggleKnob, realityCheck && styles.toggleKnobActive]} />
                 </TouchableOpacity>
               </View>
@@ -3861,7 +4583,8 @@ export default function AccountCenter({ navigation, route }: any) {
                 <TouchableOpacity
                   activeOpacity={0.8}
                   onPress={() => setBlockNight(!blockNight)}
-                  style={[styles.toggleTrack, blockNight && styles.toggleTrackActive]}>
+                  style={[styles.toggleTrack, blockNight && styles.toggleTrackActive]}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View style={[styles.toggleKnob, blockNight && styles.toggleKnobActive]} />
                 </TouchableOpacity>
               </View>
@@ -3874,7 +4597,8 @@ export default function AccountCenter({ navigation, route }: any) {
                 <TouchableOpacity
                   activeOpacity={0.8}
                   onPress={() => setCooldownLosses(!cooldownLosses)}
-                  style={[styles.toggleTrack, cooldownLosses && styles.toggleTrackActive]}>
+                  style={[styles.toggleTrack, cooldownLosses && styles.toggleTrackActive]}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View style={[styles.toggleKnob, cooldownLosses && styles.toggleKnobActive]} />
                 </TouchableOpacity>
               </View>
@@ -3898,7 +4622,8 @@ export default function AccountCenter({ navigation, route }: any) {
                         isSelected && styles.breakPillBtnActive,
                       ]}
                       activeOpacity={0.7}
-                      onPress={() => handleSelectBreak(opt)}>
+                      onPress={() => handleSelectBreak(opt)}
+                      hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       <Text
                         style={[
                           styles.breakPillText,
@@ -3942,7 +4667,8 @@ export default function AccountCenter({ navigation, route }: any) {
               <Text style={styles.modalTitle}>{pickerModal.title}</Text>
               <TouchableOpacity
                 style={styles.modalCloseBtn}
-                onPress={() => setPickerModal({ ...pickerModal, visible: false })}>
+                onPress={() => setPickerModal({ ...pickerModal, visible: false })}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <X size={18} color={colors.text2 || '#555A65'} />
               </TouchableOpacity>
             </View>
@@ -3957,7 +4683,8 @@ export default function AccountCenter({ navigation, route }: any) {
                   onPress={() => {
                     pickerModal.onSelect(opt);
                     setPickerModal({ ...pickerModal, visible: false });
-                  }}>
+                  }}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={[styles.modalOptionText, isSelected && styles.modalOptionTextSelected]}>
                     {opt}
                   </Text>
@@ -3987,7 +4714,8 @@ export default function AccountCenter({ navigation, route }: any) {
               <Text style={styles.modalTitle}>Edit limits</Text>
               <TouchableOpacity
                 style={styles.modalCloseBtn}
-                onPress={() => setEditLimitsModalVisible(false)}>
+                onPress={() => setEditLimitsModalVisible(false)}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <X size={18} color={colors.text2 || '#555A65'} />
               </TouchableOpacity>
             </View>
@@ -4051,287 +4779,205 @@ export default function AccountCenter({ navigation, route }: any) {
                 ]);
                 setEditLimitsModalVisible(false);
                 showToast('Limits updated successfully');
-              }}>
+              }}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.riskSaveBtnText}>Save limits</Text>
             </TouchableOpacity>
           </View>
         </View>
       </Modal>
 
-      {/* 2FA Modal */}
-      <Modal
+      {/* 2FA Setup / Enable / Disable / Backup Codes Modal */}
+      <TwoFactorModal
         visible={twoFaModalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setTwoFaModalVisible(false)}>
-        <View style={styles.modalBackdrop}>
-          <TouchableOpacity
-            style={StyleSheet.absoluteFill}
-            activeOpacity={1}
-            onPress={() => setTwoFaModalVisible(false)}
-          />
-          <View style={[styles.modalCard, { paddingBottom: Math.max(28, insets.bottom + 14) }]}>
-            <View style={styles.modalDragHandle} />
-            <View style={styles.modalHeaderTop}>
-              <View style={styles.modalHeaderLeft}>
-                <Text style={styles.modalTitle}>
-                  {twoFaEnabled ? 'Disable two-factor' : 'Enable two-factor'}
-                </Text>
-                <Text style={styles.modalDesc}>
-                  {twoFaEnabled
-                    ? 'Are you sure you want to turn off two-factor authentication? Your account will be less secure.'
-                    : 'Add the key below to Google Authenticator or Authy, then enter the 6-digit code.'}
-                </Text>
-              </View>
-              <TouchableOpacity
-                style={styles.modalCloseCircle}
-                activeOpacity={0.7}
-                onPress={() => setTwoFaModalVisible(false)}>
-                <X size={15} color={colors.text2 || '#555A65'} />
-              </TouchableOpacity>
-            </View>
+        twoFaEnabled={twoFaEnabled}
+        navigation={navigation}
+        onClose={() => setTwoFaModalVisible(false)}
+        onStatusChanged={(enabled, msg, withdrawLockedUntil) => {
+          setTwoFaEnabled(enabled);
+          setProfile((prev) =>
+            prev
+              ? {
+                ...prev,
+                two_fa_enabled: enabled,
+                ...(withdrawLockedUntil ? { withdraw_locked_until: withdrawLockedUntil } : {}),
+              }
+              : prev,
+          );
+          if (!enabled && withdrawLockedUntil) {
+            setWithdrawLockModal({
+              visible: true,
+              lockedUntil: withdrawLockedUntil,
+              message: msg,
+            });
+          } else {
+            showToast(msg);
+          }
+        }}
+      />
 
-            {!twoFaEnabled ? (
-              <>
-                <TouchableOpacity
-                  style={styles.modalSetupKeyRow}
-                  activeOpacity={0.7}
-                  onPress={() => {
-                    showToast('Setup key copied');
-                  }}>
-                  <Text style={styles.modalSetupKeyLabel}>Setup key</Text>
-                  <Text style={[styles.modalSetupKeyValue, styles.monoText]}>MOON 7QK2 9XFD 41AB</Text>
-                </TouchableOpacity>
-
-                <View style={styles.modalAffixInput}>
-                  <Text style={styles.modalAffixText}>Code</Text>
-                  <TextInput
-                    style={styles.modalAffixField}
-                    placeholder="123456"
-                    placeholderTextColor={colors.text3 || '#71747A'}
-                    value={twoFaCode}
-                    onChangeText={setTwoFaCode}
-                    keyboardType="number-pad"
-                    maxLength={6}
-                  />
-                </View>
-                {!!twoFaError && <Text style={styles.modalErrorText}>{twoFaError}</Text>}
-
-                <View style={styles.modalBtnsRow}>
-                  <TouchableOpacity
-                    style={styles.modalCancelBtn}
-                    activeOpacity={0.7}
-                    onPress={() => setTwoFaModalVisible(false)}>
-                    <Text style={styles.modalCancelBtnText}>Cancel</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.modalCtaBtn}
-                    activeOpacity={0.7}
-                    onPress={() => {
-                      const code = twoFaCode.trim() || '123456';
-                      if (code.length < 6) {
-                        setTwoFaError('Enter the 6-digit code from your app.');
-                        return;
-                      }
-                      setTwoFaEnabled(true);
-                      setTwoFaModalVisible(false);
-                      showToast('Two-factor enabled');
-                    }}>
-                    <Text style={styles.modalCtaBtnText}>Enable 2FA</Text>
-                  </TouchableOpacity>
-                </View>
-              </>
-            ) : (
-              <View style={styles.modalBtnsRow}>
-                <TouchableOpacity
-                  style={styles.modalCancelBtn}
-                  activeOpacity={0.7}
-                  onPress={() => setTwoFaModalVisible(false)}>
-                  <Text style={styles.modalCancelBtnText}>Cancel</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.modalCtaBtn, { backgroundColor: '#EF4444' }]}
-                  activeOpacity={0.7}
-                  onPress={() => {
-                    setTwoFaEnabled(false);
-                    setTwoFaModalVisible(false);
-                    showToast('Two-factor turned off');
-                  }}>
-                  <Text style={[styles.modalCtaBtnText, { color: '#FFFFFF' }]}>Turn off 2FA</Text>
-                </TouchableOpacity>
-              </View>
-            )}
-          </View>
-        </View>
-      </Modal>
-
-      {/* Change Password Modal */}
-      <Modal
+      {/* Change Password Modal (2-step /user/change-password) */}
+      <ChangePasswordModal
         visible={pwModalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setPwModalVisible(false)}>
-        <View style={styles.modalBackdrop}>
-          <TouchableOpacity
-            style={StyleSheet.absoluteFill}
-            activeOpacity={1}
-            onPress={() => setPwModalVisible(false)}
-          />
-          <View style={[styles.modalCard, { paddingBottom: Math.max(28, insets.bottom + 14) }]}>
-            <View style={styles.modalDragHandle} />
-            <View style={styles.modalHeaderTop}>
-              <View style={styles.modalHeaderLeft}>
-                <Text style={styles.modalTitle}>Change password</Text>
-                <Text style={styles.modalDesc}>Use at least 8 characters with a number.</Text>
-              </View>
-              <TouchableOpacity
-                style={styles.modalCloseCircle}
-                activeOpacity={0.7}
-                onPress={() => setPwModalVisible(false)}>
-                <X size={15} color={colors.text2 || '#555A65'} />
-              </TouchableOpacity>
-            </View>
+        twoFaEnabled={twoFaEnabled}
+        navigation={navigation}
+        onClose={() => setPwModalVisible(false)}
+        onSuccess={({ message, withdrawLockedUntil }) => {
+          if (withdrawLockedUntil) {
+            setProfile((prev) =>
+              prev ? { ...prev, withdraw_locked_until: withdrawLockedUntil } : prev,
+            );
+            setWithdrawLockModal({
+              visible: true,
+              lockedUntil: withdrawLockedUntil,
+              message,
+            });
+          } else {
+            showToast(message || 'MPIN updated');
+          }
+        }}
+      />
 
-            <View style={styles.modalAffixInput}>
-              <Text style={styles.modalAffixText}>Current</Text>
-              <TextInput
-                style={styles.modalAffixField}
-                secureTextEntry
-                placeholder=""
-                placeholderTextColor={colors.text3 || '#71747A'}
-                value={curPw}
-                onChangeText={setCurPw}
-              />
-            </View>
-
-            <View style={styles.modalAffixInput}>
-              <Text style={styles.modalAffixText}>New</Text>
-              <TextInput
-                style={styles.modalAffixField}
-                secureTextEntry
-                placeholder=""
-                placeholderTextColor={colors.text3 || '#71747A'}
-                value={newPw}
-                onChangeText={setNewPw}
-              />
-            </View>
-
-            <View style={styles.modalAffixInput}>
-              <Text style={styles.modalAffixText}>Confirm</Text>
-              <TextInput
-                style={styles.modalAffixField}
-                secureTextEntry
-                placeholder=""
-                placeholderTextColor={colors.text3 || '#71747A'}
-                value={cfPw}
-                onChangeText={setCfPw}
-              />
-            </View>
-            {!!pwError && <Text style={styles.modalErrorText}>{pwError}</Text>}
-
-            <View style={styles.modalBtnsRow}>
-              <TouchableOpacity
-                style={styles.modalCancelBtn}
-                activeOpacity={0.7}
-                onPress={() => setPwModalVisible(false)}>
-                <Text style={styles.modalCancelBtnText}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.modalCtaBtn}
-                activeOpacity={0.7}
-                onPress={() => {
-                  if (!curPw) {
-                    setPwError('Enter your current password.');
-                    return;
-                  }
-                  if (newPw.length < 8 || !/\d/.test(newPw)) {
-                    setPwError('New password needs 8+ characters and a number.');
-                    return;
-                  }
-                  if (newPw !== cfPw) {
-                    setPwError('Passwords do not match.');
-                    return;
-                  }
-                  setPwModalVisible(false);
-                  showToast('Password updated');
-                }}>
-                <Text style={styles.modalCtaBtnText}>Update password</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Logged-in Devices Modal */}
-      <Modal
+      {/* Logged-in Devices Modal (GET /user/sessions & DELETE /user/sessions/:session_id) */}
+      <LoggedInDevicesModal
         visible={devicesModalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setDevicesModalVisible(false)}>
-        <View style={styles.modalBackdrop}>
-          <TouchableOpacity
-            style={StyleSheet.absoluteFill}
-            activeOpacity={1}
-            onPress={() => setDevicesModalVisible(false)}
-          />
-          <View style={[styles.modalCard, { paddingBottom: Math.max(28, insets.bottom + 14) }]}>
-            <View style={styles.modalDragHandle} />
-            <View style={styles.modalHeaderTop}>
-              <View style={styles.modalHeaderLeft}>
-                <Text style={styles.modalTitle}>Logged-in devices</Text>
-                <Text style={styles.modalDesc}>Log out any session you do not recognise.</Text>
-              </View>
-              <TouchableOpacity
-                style={styles.modalCloseCircle}
-                activeOpacity={0.7}
-                onPress={() => setDevicesModalVisible(false)}>
-                <X size={15} color={colors.text2 || '#555A65'} />
-              </TouchableOpacity>
-            </View>
+        initialSessions={devicesList}
+        navigation={navigation}
+        onClose={() => setDevicesModalVisible(false)}
+        onSessionsChange={(nextSessions) => {
+          sessionsLoadedRef.current = true;
+          setDevicesList(nextSessions);
+        }}
+        onShowToast={showToast}
+      />
 
-            <View style={styles.modalDevicesBox}>
-              {devicesList.map((dev, idx) => (
-                <View
-                  key={dev.id}
-                  style={[
-                    styles.secDeviceItem,
-                    idx === devicesList.length - 1 && styles.secActionRowNoBorder,
-                  ]}>
-                  <View style={styles.secDeviceTextCol}>
-                    <Text style={styles.secDeviceName}>{dev.n}</Text>
-                    <Text style={styles.secDeviceSub}>{dev.sub}</Text>
-                  </View>
-                  {!dev.cur ? (
-                    <TouchableOpacity
-                      style={styles.secDeviceLogoutBtn}
-                      activeOpacity={0.7}
-                      onPress={() => {
-                        setDevicesList(devicesList.filter(d => d.id !== dev.id));
-                        showToast('Device logged out');
-                      }}>
-                      <Text style={styles.secDeviceLogoutBtnText}>Log out</Text>
-                    </TouchableOpacity>
-                  ) : null}
-                </View>
-              ))}
-            </View>
+      {/* Change Email Modal (2-step /user/change-email) */}
+      <ChangeEmailModal
+        visible={changeEmailModalVisible}
+        currentEmail={profile?.email || user.email}
+        navigation={navigation}
+        onClose={() => setChangeEmailModalVisible(false)}
+        onSuccess={({ email, message, withdrawLockedUntil }) => {
+          setProfile((prev) =>
+            prev
+              ? {
+                ...prev,
+                email,
+                email_verified: true,
+                ...(withdrawLockedUntil ? { withdraw_locked_until: withdrawLockedUntil } : {}),
+              }
+              : prev,
+          );
+          if (withdrawLockedUntil) {
+            setWithdrawLockModal({
+              visible: true,
+              lockedUntil: withdrawLockedUntil,
+              message,
+            });
+          } else {
+            showToast(message || 'Email changed successfully');
+          }
+        }}
+      />
 
-            <TouchableOpacity
-              style={styles.modalFullDoneBtn}
-              activeOpacity={0.7}
-              onPress={() => setDevicesModalVisible(false)}>
-              <Text style={styles.modalFullDoneBtnText}>Done</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
+      {/* Change Mobile Modal (2-step /user/change-mobile) */}
+      <ChangeMobileModal
+        visible={changeMobileModalVisible}
+        currentMobile={profile?.mobile || user.phone}
+        navigation={navigation}
+        onClose={() => setChangeMobileModalVisible(false)}
+        onSuccess={({ mobile, message, withdrawLockedUntil }) => {
+          setProfile((prev) =>
+            prev
+              ? {
+                ...prev,
+                mobile,
+                mobile_verified: true,
+                ...(withdrawLockedUntil ? { withdraw_locked_until: withdrawLockedUntil } : {}),
+              }
+              : prev,
+          );
+          if (withdrawLockedUntil) {
+            setWithdrawLockModal({
+              visible: true,
+              lockedUntil: withdrawLockedUntil,
+              message,
+            });
+          } else {
+            showToast(message || 'Mobile number changed successfully');
+          }
+        }}
+      />
 
-      {/* Floating Toast Notification */}
-      {!!toastMessage && (
-        <View style={styles.toastContainer} pointerEvents="none">
-          <Text style={styles.toastText}>{toastMessage}</Text>
-        </View>
-      )}
+      {/* Update Profile Name Modal (PUT /user/profile) */}
+      <ChangeNameModal
+        visible={changeNameModalVisible}
+        currentName={profile?.name || (user.name && user.name !== 'Trader' ? user.name : '')}
+        kycStatus={profile?.kyc_status}
+        navigation={navigation}
+        onClose={() => setChangeNameModalVisible(false)}
+        onSuccess={({ name, message }) => {
+          setProfile((prev) => (prev ? { ...prev, name } : prev));
+          showToast(message || 'Profile name updated successfully', 'success');
+        }}
+      />
+
+      {/* Set Anti-Phishing Code Modal (POST /user/anti-phishing-code) */}
+      <AntiPhishingModal
+        visible={antiPhishingModalVisible}
+        currentCode={profile?.anti_phishing_code}
+        twoFaEnabled={twoFaEnabled}
+        navigation={navigation}
+        onClose={() => setAntiPhishingModalVisible(false)}
+        onSuccess={({ antiPhishingCode, message }) => {
+          setProfile((prev) =>
+            prev ? { ...prev, anti_phishing_code: antiPhishingCode } : prev,
+          );
+          showToast(message || 'Anti-phishing code saved successfully', 'success');
+        }}
+      />
+
+      {/* Set / Change Withdrawal Password (PIN) Modal (POST /user/withdrawal-password) */}
+      <WithdrawalPasswordModal
+        visible={withdrawalPinModalVisible}
+        withdrawalPasswordSet={Boolean(profile?.withdrawal_password_set)}
+        twoFaEnabled={twoFaEnabled}
+        navigation={navigation}
+        onClose={() => setWithdrawalPinModalVisible(false)}
+        onSuccess={({ message, withdrawLockedUntil }) => {
+          setProfile((prev) =>
+            prev
+              ? {
+                ...prev,
+                withdrawal_password_set: true,
+                ...(withdrawLockedUntil ? { withdraw_locked_until: withdrawLockedUntil } : {}),
+              }
+              : prev,
+          );
+          if (withdrawLockedUntil) {
+            setWithdrawLockModal({
+              visible: true,
+              lockedUntil: withdrawLockedUntil,
+              message:
+                message ||
+                'Withdrawal password changed successfully. Withdrawals are locked for 24 hours for your protection.',
+            });
+          } else {
+            showToast(message || 'Withdrawal password saved successfully', 'success');
+          }
+        }}
+      />
+
+      {/* 24h Withdrawals Disabled Countdown Popup */}
+      <WithdrawalLockModal
+        visible={withdrawLockModal.visible}
+        withdrawLockedUntil={withdrawLockModal.lockedUntil}
+        message={withdrawLockModal.message}
+        onClose={() => setWithdrawLockModal({ visible: false, lockedUntil: null })}
+      />
+
+      {/* Styled Top Toast Notification (Success green / Error red) */}
+      <AuthToast message={toastMessage} variant={toastVariant} />
     </SafeAreaView>
   );
 }
@@ -5688,6 +6334,66 @@ const createStyles = (colors: any, isDark: boolean) =>
       fontSize: 12.5,
       fontWeight: '500',
       color: colors.text1 || (isDark ? '#E5E7EB' : '#1F2937'),
+    },
+    secActivityRefreshBtn: {
+      width: 26,
+      height: 26,
+      borderRadius: 13,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(22,23,27,0.06)',
+    },
+    secActivityFilterRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      marginBottom: 8,
+    },
+    secActivityFilterChip: {
+      paddingVertical: 5,
+      paddingHorizontal: 11,
+      borderRadius: 16,
+      backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(22,23,27,0.05)',
+      borderWidth: 1,
+      borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(22,23,27,0.08)',
+    },
+    secActivityFilterChipActive: {
+      backgroundColor: isDark ? 'rgba(62, 99, 221, 0.18)' : 'rgba(62, 99, 221, 0.12)',
+      borderColor: colors.accent || '#3E63DD',
+    },
+    secActivityFilterText: {
+      fontSize: 11.5,
+      fontWeight: '600',
+      color: colors.text3 || '#71747A',
+    },
+    secActivityFilterTextActive: {
+      color: colors.accent || '#3E63DD',
+    },
+    secActivityStateBox: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingVertical: 20,
+      gap: 10,
+    },
+    secActivityStateText: {
+      fontSize: 12.5,
+      color: colors.text3 || '#71747A',
+      textAlign: 'center',
+    },
+    secLoadMoreBtn: {
+      marginTop: 12,
+      paddingVertical: 9,
+      paddingHorizontal: 16,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(22,23,27,0.12)',
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    secLoadMoreText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: colors.accent || '#3E63DD',
     },
     secKeyBox: {
       flexDirection: 'row',

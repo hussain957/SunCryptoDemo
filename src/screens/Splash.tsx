@@ -1,23 +1,47 @@
-import React, { useEffect } from 'react';
-import { View, Text, StyleSheet, Image } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { View, Text, StyleSheet, StatusBar } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../theme/ThemeContext';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAuth } from '../context/AuthContext';
+import { AUTH_STORAGE_KEYS } from '../services/authApiService';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 export default function Splash({ navigation }: any) {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
+  const { isAuthLoading, token, isLoggedIn } = useAuth();
   const styles = React.useMemo(() => createStyles(colors), [colors]);
-  const insets = useSafeAreaInsets();
+  const [minDelayPassed, setMinDelayPassed] = useState(false);
 
   useEffect(() => {
-    // Navigate to Main Tabs after 2 seconds
     const timer = setTimeout(() => {
-      navigation.replace('MainTabs');
-    }, 2000);
+      setMinDelayPassed(true);
+    }, 1200);
     return () => clearTimeout(timer);
-  }, [navigation]);
+  }, []);
+
+  useEffect(() => {
+    if (!minDelayPassed || isAuthLoading) return;
+
+    let active = true;
+    (async () => {
+      const storedToken = await AsyncStorage.getItem(AUTH_STORAGE_KEYS.TOKEN).catch(() => null);
+      if (!active) return;
+
+      const hasValidSession = Boolean(storedToken || (token && isLoggedIn));
+      navigation.reset({
+        index: 0,
+        routes: [{ name: hasValidSession ? 'MainTabs' : 'Welcome' }],
+      });
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [minDelayPassed, isAuthLoading, token, isLoggedIn, navigation]);
 
   return (
     <SafeAreaView style={styles.container} edges={["top", "left", "right"]}>
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
       <View style={styles.logoContainer}>
         {/* Placeholder for Delta Exchange Logo */}
         <View style={styles.logoIcon}>

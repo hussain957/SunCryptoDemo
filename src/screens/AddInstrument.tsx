@@ -147,8 +147,8 @@ export default function AddInstrument({ navigation }: any) {
             }));
           });
         }
-      } catch (err) {
-        console.warn('Error loading add instrument data:', err);
+      } catch {
+        // Ignore market fetch error
       }
     };
 
@@ -247,7 +247,8 @@ export default function AddInstrument({ navigation }: any) {
         key={sym}
         style={styles.coinRow}
         activeOpacity={0.7}
-        onPress={() => handleSelect(sym)}>
+        onPress={() => handleSelect(sym)}
+        hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
         {/* Star Icon */}
         <TouchableOpacity
           style={styles.starTouch}

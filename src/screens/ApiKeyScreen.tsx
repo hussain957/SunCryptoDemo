@@ -146,7 +146,8 @@ export default function ApiKeyScreen({ navigation }: any) {
           <TouchableOpacity
             style={styles.docsBtn}
             activeOpacity={0.7}
-            onPress={() => showToast('Opening docs in browser...')}>
+            onPress={() => showToast('Opening docs in browser...')}
+            hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
             <Text style={styles.docsBtnText}>Read API docs</Text>
             <ExternalLink size={13} color={colors.text1 || (isDark ? '#FFFFFF' : '#16171B')} />
           </TouchableOpacity>
@@ -158,7 +159,8 @@ export default function ApiKeyScreen({ navigation }: any) {
           <TouchableOpacity
             style={styles.createKeyBtn}
             activeOpacity={0.8}
-            onPress={handleOpenCreate}>
+            onPress={handleOpenCreate}
+            hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
             <Text style={styles.createKeyBtnText}>+ Create API key</Text>
           </TouchableOpacity>
         </View>
@@ -194,12 +196,14 @@ export default function ApiKeyScreen({ navigation }: any) {
                 <View style={styles.tableActionsCol}>
                   <TouchableOpacity
                     activeOpacity={0.7}
-                    onPress={() => handleOpenEdit(item)}>
+                    onPress={() => handleOpenEdit(item)}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.editActionText}>Edit</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     activeOpacity={0.7}
-                    onPress={() => handleDeleteKey(item.id)}>
+                    onPress={() => handleDeleteKey(item.id)}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.deleteActionText}>Delete</Text>
                   </TouchableOpacity>
                 </View>
@@ -249,7 +253,8 @@ export default function ApiKeyScreen({ navigation }: any) {
               <TouchableOpacity
                 style={styles.modalCloseBtn}
                 onPress={() => setModalVisible(false)}
-                activeOpacity={0.7}>
+                activeOpacity={0.7}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <X size={16} color={colors.text2 || '#71747A'} />
               </TouchableOpacity>
             </View>
@@ -287,7 +292,8 @@ export default function ApiKeyScreen({ navigation }: any) {
               <TouchableOpacity
                 style={styles.permRow}
                 activeOpacity={0.8}
-                onPress={() => setAllowTrade(!allowTrade)}>
+                onPress={() => setAllowTrade(!allowTrade)}
+                hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
                 <View style={styles.permTextCol}>
                   <Text style={styles.permTitle}>Trading permission</Text>
                   <Text style={styles.permSub}>Allows opening and closing orders</Text>
@@ -304,13 +310,15 @@ export default function ApiKeyScreen({ navigation }: any) {
                 <TouchableOpacity
                   style={styles.modalCancelBtn}
                   activeOpacity={0.7}
-                  onPress={() => setModalVisible(false)}>
+                  onPress={() => setModalVisible(false)}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.modalCancelBtnText}>Cancel</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.modalSubmitBtn}
                   activeOpacity={0.8}
-                  onPress={handleSaveKey}>
+                  onPress={handleSaveKey}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.modalSubmitBtnText}>
                     {editingKeyId ? 'Save changes' : 'Create key'}
                   </Text>

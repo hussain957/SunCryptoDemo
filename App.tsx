@@ -13,6 +13,7 @@ import { ThemeProvider } from './src/theme/ThemeContext';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { MarketProvider } from './src/context/MarketContext';
 import { AuthProvider } from './src/context/AuthContext';
+import { NotificationProvider } from './src/context/NotificationContext';
 
 function App() {
   return (
@@ -20,7 +21,9 @@ function App() {
       <ThemeProvider>
         <AuthProvider>
           <MarketProvider>
-            <AppNavigator />
+            <NotificationProvider>
+              <AppNavigator />
+            </NotificationProvider>
           </MarketProvider>
         </AuthProvider>
       </ThemeProvider>

@@ -28,6 +28,7 @@ import {
 } from 'lucide-react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  fetchAllContractsMarkets,
   fetchContracts,
   fetchAvailableSymbols,
   fetchTickersBatch,
@@ -307,6 +308,7 @@ export default function Markets({ navigation }: any) {
   ]);
   const [contracts, setContracts] = useState<ContractInfo[]>([]);
   const [tickers, setTickers] = useState<Record<string, TickerData>>({});
+  const [quoteMarketTab, setQuoteMarketTab] = useState<'ALL' | 'INR' | 'USDT'>('ALL');
   const [, setLoading] = useState(true);
 
   const wsRef = useRef<MultiTickerWebSocket | null>(null);
@@ -314,7 +316,7 @@ export default function Markets({ navigation }: any) {
   const loadData = async () => {
     try {
       const [contractList, activeSymbols] = await Promise.all([
-        fetchContracts(),
+        fetchAllContractsMarkets(),
         fetchAvailableSymbols(),
       ]);
 
@@ -335,22 +337,33 @@ export default function Markets({ navigation }: any) {
       ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'DOGEUSDT', 'BNBUSDT'].forEach((s) =>
         symbolSet.add(s)
       );
-      resolvedContracts.slice(0, 35).forEach((c) => symbolSet.add(c.name));
+      resolvedContracts.forEach((c) => symbolSet.add(c.name));
       const symbolsToFetch = Array.from(symbolSet);
 
-      const tickersMap = await fetchTickersBatch(symbolsToFetch);
-      setTickers(tickersMap);
+      const chunkSize = 40;
+      const tickerChunks: Promise<void>[] = [];
+      for (let i = 0; i < symbolsToFetch.length; i += chunkSize) {
+        const chunk = symbolsToFetch.slice(i, i + chunkSize);
+        tickerChunks.push(
+          fetchTickersBatch(chunk).then((chunkMap) => {
+            if (chunkMap && Object.keys(chunkMap).length > 0) {
+              setTickers((prev) => ({ ...prev, ...chunkMap }));
+            }
+          }),
+        );
+      }
+      await Promise.all(tickerChunks);
       setLoading(false);
 
+      const wsSymbols = symbolsToFetch.slice(0, 40);
       if (wsRef.current) wsRef.current.destroy();
-      wsRef.current = new MultiTickerWebSocket(symbolsToFetch, (newTicker) => {
+      wsRef.current = new MultiTickerWebSocket(wsSymbols, (newTicker) => {
         setTickers((prev) => ({
           ...prev,
           [newTicker.symbol]: newTicker,
         }));
       });
-    } catch (err) {
-      console.warn('Error loading markets data:', err);
+    } catch {
       setLoading(false);
     }
   };
@@ -415,17 +428,26 @@ export default function Markets({ navigation }: any) {
   // Table list data based on active tab
   const tableSymbols = useMemo(() => {
     const all = contracts.length > 0 ? contracts.map((c) => c.name) : favorites;
+    let list = all;
     if (activeTab === 'Watchlist') {
-      return all.filter((s) => favorites.includes(s));
+      list = all.filter((s) => favorites.includes(s));
+    } else if (activeTab === 'Options') {
+      list = all.slice(0, 6);
+    } else if (activeTab !== 'Futures') {
+      return [];
     }
-    if (activeTab === 'Futures') {
-      return all;
+
+    if (quoteMarketTab !== 'ALL') {
+      list = list.filter((s) =>
+        quoteMarketTab === 'INR' ? s.toUpperCase().endsWith('INR') : s.toUpperCase().endsWith('USDT'),
+      );
     }
-    if (activeTab === 'Options') {
-      return all.slice(0, 6);
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      list = list.filter((s) => s.toLowerCase().includes(q));
     }
-    return [];
-  }, [activeTab, contracts, favorites]);
+    return list;
+  }, [activeTab, contracts, favorites, quoteMarketTab, searchQuery]);
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
@@ -442,7 +464,8 @@ export default function Markets({ navigation }: any) {
             <TouchableOpacity
               style={styles.avatarButton}
               activeOpacity={0.8}
-              onPress={() => navigation?.navigate?.('Profile')}>
+              onPress={() => navigation?.navigate?.('Profile')}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.avatarText}>{user?.initials || 'TR'}</Text>
             </TouchableOpacity>
 
@@ -496,14 +519,16 @@ export default function Markets({ navigation }: any) {
               <TouchableOpacity
                 style={styles.signInBtn}
                 activeOpacity={0.8}
-                onPress={() => navigation.navigate('Login')}>
+                onPress={() => navigation.navigate('Login')}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.signInBtnText}>Sign in</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 style={styles.registerBtn}
                 activeOpacity={0.8}
-                onPress={() => navigation.navigate('Register')}>
+                onPress={() => navigation.navigate('Register')}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.registerBtnText}>Register</Text>
               </TouchableOpacity>
             </View>
@@ -533,7 +558,8 @@ export default function Markets({ navigation }: any) {
                 onPress={() => {
                   setActiveTab(tab);
                   scrollToTab(tab);
-                }}>
+                }}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text
                   style={[
                     styles.segmentedTabText,
@@ -554,7 +580,8 @@ export default function Markets({ navigation }: any) {
               <Text style={styles.sectionTitle}>TOP COINS</Text>
               <TouchableOpacity
                 onPress={() => setActiveTab('Futures')}
-                style={styles.seeAllTouch}>
+                style={styles.seeAllTouch}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.seeAllText}>See all &gt;</Text>
               </TouchableOpacity>
             </View>
@@ -579,7 +606,8 @@ export default function Markets({ navigation }: any) {
                     key={sym}
                     style={styles.topCoinCard}
                     activeOpacity={0.8}
-                    onPress={() => handleSelectSymbol(sym)}>
+                    onPress={() => handleSelectSymbol(sym)}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <View style={styles.topCoinHeader}>
                       {renderCoinBadge(base)}
                       <View style={{ marginLeft: 8 }}>
@@ -611,7 +639,7 @@ export default function Markets({ navigation }: any) {
             <View style={styles.cardContainer}>
               <View style={styles.cardHeaderRow}>
                 <Text style={styles.cardHeaderTitle}>ECONOMIC CALENDAR</Text>
-                <TouchableOpacity style={styles.seeAllTouch}>
+                <TouchableOpacity style={styles.seeAllTouch} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.cardHeaderSub}>Mon 13 Oct &gt;</Text>
                 </TouchableOpacity>
               </View>
@@ -682,7 +710,7 @@ export default function Markets({ navigation }: any) {
             <View style={styles.cardContainer}>
               <View style={styles.cardHeaderRow}>
                 <Text style={styles.cardHeaderTitle}>TRENDING NEWS</Text>
-                <TouchableOpacity style={styles.seeAllTouch}>
+                <TouchableOpacity style={styles.seeAllTouch} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.cardHeaderSub}>Today &gt;</Text>
                 </TouchableOpacity>
               </View>
@@ -695,7 +723,8 @@ export default function Markets({ navigation }: any) {
                       styles.newsItemRow,
                       idx < TRENDING_NEWS.length - 1 && styles.newsBorderBottom,
                     ]}
-                    activeOpacity={0.7}>
+                    activeOpacity={0.7}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <View style={styles.newsIconBox}>
                       <Newspaper size={18} color={colors.text2 || '#5E636E'} />
                     </View>
@@ -713,7 +742,7 @@ export default function Markets({ navigation }: any) {
             <View style={styles.cardContainer}>
               <View style={styles.cardHeaderRow}>
                 <Text style={styles.cardHeaderTitle}>CRYPTO HEATMAP</Text>
-                <TouchableOpacity style={styles.seeAllTouch}>
+                <TouchableOpacity style={styles.seeAllTouch} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.cardHeaderSub}>24h change &gt;</Text>
                 </TouchableOpacity>
               </View>
@@ -738,7 +767,8 @@ export default function Markets({ navigation }: any) {
                           },
                         ]}
                         activeOpacity={0.8}
-                        onPress={() => handleSelectSymbol('BTCUSDT')}>
+                        onPress={() => handleSelectSymbol('BTCUSDT')}
+                        hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={styles.heatmapBtcSymbol}>BTC</Text>
                         <Text
                           style={[
@@ -774,7 +804,8 @@ export default function Markets({ navigation }: any) {
                             },
                           ]}
                           activeOpacity={0.8}
-                          onPress={() => handleSelectSymbol('ETHUSDT')}>
+                          onPress={() => handleSelectSymbol('ETHUSDT')}
+                          hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                           <Text style={styles.heatmapSymbol}>ETH</Text>
                           <Text
                             style={[
@@ -795,7 +826,8 @@ export default function Markets({ navigation }: any) {
                       <TouchableOpacity
                         style={[styles.heatmapBlock, styles.heatmapSol]}
                         activeOpacity={0.8}
-                        onPress={() => handleSelectSymbol('SOLUSDT')}>
+                        onPress={() => handleSelectSymbol('SOLUSDT')}
+                        hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={styles.heatmapSymbol}>SOL</Text>
                         <Text style={styles.heatmapPosChange}>+2.10%</Text>
                       </TouchableOpacity>
@@ -803,7 +835,8 @@ export default function Markets({ navigation }: any) {
                       <TouchableOpacity
                         style={[styles.heatmapBlock, styles.heatmapXrp]}
                         activeOpacity={0.8}
-                        onPress={() => handleSelectSymbol('XRPUSDT')}>
+                        onPress={() => handleSelectSymbol('XRPUSDT')}
+                        hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={styles.heatmapSymbol}>XRP</Text>
                         <Text style={styles.heatmapNegChange}>-1.20%</Text>
                       </TouchableOpacity>
@@ -816,7 +849,8 @@ export default function Markets({ navigation }: any) {
                   <TouchableOpacity
                     style={[styles.heatmapBlock, styles.heatmapDoge]}
                     activeOpacity={0.8}
-                    onPress={() => handleSelectSymbol('DOGEUSDT')}>
+                    onPress={() => handleSelectSymbol('DOGEUSDT')}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.heatmapSymbol}>DOGE</Text>
                     <Text style={styles.heatmapPosChange}>+3.40%</Text>
                     <Text style={styles.heatmapVol}>Vol $188.9K</Text>
@@ -824,7 +858,8 @@ export default function Markets({ navigation }: any) {
 
                   <TouchableOpacity
                     style={[styles.heatmapBlock, styles.heatmapOthers]}
-                    activeOpacity={0.8}>
+                    activeOpacity={0.8}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.heatmapSymbol}>Others</Text>
                     <Text style={styles.heatmapPosChange}>+0.51%</Text>
                     <Text style={styles.heatmapVol}>9 pairs</Text>
@@ -838,6 +873,30 @@ export default function Markets({ navigation }: any) {
         {/* TABS 2, 3, 4: WATCHLIST, FUTURES, OPTIONS */}
         {activeTab !== 'Overview' && (
           <View style={styles.marketCard}>
+            <View style={styles.quoteFilterRow}>
+              {(['ALL', 'INR', 'USDT'] as const).map((tab) => {
+                const active = quoteMarketTab === tab;
+                return (
+                  <TouchableOpacity
+                    key={tab}
+                    activeOpacity={0.75}
+                    onPress={() => setQuoteMarketTab(tab)}
+                    style={[
+                      styles.quoteFilterBtn,
+                      active && styles.quoteFilterBtnActive,
+                    ]}>
+                    <Text
+                      style={[
+                        styles.quoteFilterText,
+                        active && styles.quoteFilterTextActive,
+                      ]}>
+                      {tab === 'ALL' ? 'All' : tab}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
             {/* Table Column Headers */}
             <View style={styles.tableHeaderRow}>
               <Text style={[styles.tableHeaderText, styles.colPair]}>PAIR</Text>
@@ -870,7 +929,8 @@ export default function Markets({ navigation }: any) {
                     key={sym}
                     style={[styles.coinRow, isLast && styles.coinRowLast]}
                     activeOpacity={0.7}
-                    onPress={() => handleSelectSymbol(sym)}>
+                    onPress={() => handleSelectSymbol(sym)}
+                    hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
                     {/* Star for Watchlist */}
                     {activeTab === 'Watchlist' && (
                       <TouchableOpacity
@@ -932,7 +992,8 @@ export default function Markets({ navigation }: any) {
             <TouchableOpacity
               style={styles.addInstrumentBtn}
               activeOpacity={0.8}
-              onPress={() => navigation.navigate('AddInstrument')}>
+              onPress={() => navigation.navigate('AddInstrument')}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Plus size={14} color={colors.text2 || '#5E636E'} style={{ marginRight: 6 }} />
               <Text style={styles.addInstrumentText}>Add instrument</Text>
             </TouchableOpacity>
@@ -1543,5 +1604,32 @@ const createStyles = (colors: any, isDark: boolean) =>
       color: colors.text2 || '#5E636E',
       fontSize: 13,
       fontWeight: '600',
+    },
+    quoteFilterRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      marginBottom: 10,
+    },
+    quoteFilterBtn: {
+      paddingHorizontal: 14,
+      paddingVertical: 6,
+      borderRadius: 8,
+      backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : '#F3F4F6',
+      borderWidth: 1,
+      borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(22, 23, 27, 0.08)',
+    },
+    quoteFilterBtnActive: {
+      backgroundColor: colors.accent || '#3E63DD',
+      borderColor: colors.accent || '#3E63DD',
+    },
+    quoteFilterText: {
+      color: colors.text2 || '#A2A6B0',
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    quoteFilterTextActive: {
+      color: '#FFFFFF',
+      fontWeight: '700',
     },
   });

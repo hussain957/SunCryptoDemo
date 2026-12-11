@@ -103,7 +103,7 @@ export default function Welcome({ navigation }: any) {
               style={styles.createAccountBtn}
               onPress={handleCreateAccount}
               activeOpacity={0.85}
-            >
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.createAccountText}>Create account</Text>
               <ArrowRight size={20} color="#FFFFFF" strokeWidth={2.2} />
             </TouchableOpacity>
@@ -112,7 +112,7 @@ export default function Welcome({ navigation }: any) {
               style={styles.loginBtn}
               onPress={handleLogin}
               activeOpacity={0.75}
-            >
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.loginText}>Login</Text>
               <ArrowRight size={20} color={colors.text2 || '#A2A6B0'} strokeWidth={2.2} />
             </TouchableOpacity>
@@ -122,7 +122,8 @@ export default function Welcome({ navigation }: any) {
             <TouchableOpacity
               style={styles.featureCard}
               activeOpacity={0.75}
-              onPress={() => navigation.navigate('MainTabs', { screen: 'HomeTab' })}>
+              onPress={() => navigation.navigate('MainTabs', { screen: 'HomeTab' })}
+              hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
               <View style={styles.iconContainer}>
                 <FuturesCandleIcon />
               </View>
@@ -132,7 +133,8 @@ export default function Welcome({ navigation }: any) {
             <TouchableOpacity
               style={styles.featureCard}
               activeOpacity={0.75}
-              onPress={() => navigation.navigate('MainTabs', { screen: 'Trade' })}>
+              onPress={() => navigation.navigate('MainTabs', { screen: 'Trade' })}
+              hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
               <View style={styles.iconContainer}>
                 <OptionsTrendIcon />
               </View>
@@ -142,7 +144,8 @@ export default function Welcome({ navigation }: any) {
             <TouchableOpacity
               style={styles.featureCard}
               activeOpacity={0.75}
-              onPress={() => navigation.navigate('CopyTrading')}>
+              onPress={() => navigation.navigate('CopyTrading')}
+              hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
               <View style={styles.iconContainer}>
                 <CopierUsersIcon />
               </View>
@@ -152,7 +155,8 @@ export default function Welcome({ navigation }: any) {
             <TouchableOpacity
               style={styles.featureCard}
               activeOpacity={0.75}
-              onPress={() => navigation.navigate('MainTabs', { screen: 'Portfolio' })}>
+              onPress={() => navigation.navigate('MainTabs', { screen: 'Portfolio' })}
+              hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}>
               <View style={styles.iconContainer}>
                 <ContestsIcon />
               </View>
@@ -184,7 +188,7 @@ export default function Welcome({ navigation }: any) {
           </View>
 
           <View style={styles.bottomLinkContainer}>
-            <TouchableOpacity onPress={handleExplore} activeOpacity={0.7}>
+            <TouchableOpacity onPress={handleExplore} activeOpacity={0.7} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.exploreText}>Explore without an account</Text>
             </TouchableOpacity>
           </View>

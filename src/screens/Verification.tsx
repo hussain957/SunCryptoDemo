@@ -230,7 +230,7 @@ export default function Verification({ navigation }: any) {
           style={styles.backBtn}
           onPress={() => navigation.goBack()}
           activeOpacity={0.7}
-          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}>
+          hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
           <ArrowLeft size={20} color={textPrimary} />
         </TouchableOpacity>
         <Text style={[styles.headerTitle, { color: textPrimary }]}>Verification (KYC)</Text>
@@ -258,7 +258,8 @@ export default function Verification({ navigation }: any) {
                 kycType === 'ind' && [styles.tabSegmentBtnActive, { backgroundColor: isDark ? '#26252A' : '#FFFFFF' }],
               ]}
               activeOpacity={0.8}
-              onPress={() => setKycType('ind')}>
+              onPress={() => setKycType('ind')}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text
                 style={[
                   styles.tabSegmentText,
@@ -275,7 +276,8 @@ export default function Verification({ navigation }: any) {
                 kycType === 'biz' && [styles.tabSegmentBtnActive, { backgroundColor: isDark ? '#26252A' : '#FFFFFF' }],
               ]}
               activeOpacity={0.8}
-              onPress={() => setKycType('biz')}>
+              onPress={() => setKycType('biz')}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text
                 style={[
                   styles.tabSegmentText,
@@ -319,7 +321,8 @@ export default function Verification({ navigation }: any) {
               <TouchableOpacity
                 style={[styles.primaryBtn, { backgroundColor: accent }]}
                 activeOpacity={0.85}
-                onPress={() => setBizSent(true)}>
+                onPress={() => setBizSent(true)}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.primaryBtnText}>Request a secure upload link</Text>
               </TouchableOpacity>
             ) : (
@@ -440,7 +443,8 @@ export default function Verification({ navigation }: any) {
                   onPress={() => {
                     setStep(2);
                     setMaxStep(prev => Math.max(prev, 2));
-                  }}>
+                  }}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.primaryBtnText}>Start verification</Text>
                 </TouchableOpacity>
               </View>
@@ -525,7 +529,8 @@ export default function Verification({ navigation }: any) {
                 <TouchableOpacity
                   style={styles.checkboxRow}
                   activeOpacity={0.8}
-                  onPress={() => setIsCitizen(!isCitizen)}>
+                  onPress={() => setIsCitizen(!isCitizen)}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View
                     style={[
                       styles.checkboxBox,
@@ -547,7 +552,8 @@ export default function Verification({ navigation }: any) {
                   ]}
                   disabled={!isStep2Valid}
                   activeOpacity={0.85}
-                  onPress={nextStep}>
+                  onPress={nextStep}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={[styles.primaryBtnText, !isStep2Valid && { color: textMuted }]}>Continue</Text>
                 </TouchableOpacity>
               </View>
@@ -568,7 +574,8 @@ export default function Verification({ navigation }: any) {
                       aadhaarMethod === 'digi' && { borderWidth: 1.5 },
                     ]}
                     activeOpacity={0.8}
-                    onPress={() => setAadhaarMethod('digi')}>
+                    onPress={() => setAadhaarMethod('digi')}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={[styles.aadhaarChoiceTitle, { color: textPrimary }]}>DigiLocker</Text>
                     <Text style={[styles.aadhaarChoiceSub, { color: textMuted }]}>
                       Fastest · no Aadhaar number to type
@@ -582,7 +589,8 @@ export default function Verification({ navigation }: any) {
                       aadhaarMethod === 'otp' && { borderWidth: 1.5 },
                     ]}
                     activeOpacity={0.8}
-                    onPress={() => setAadhaarMethod('otp')}>
+                    onPress={() => setAadhaarMethod('otp')}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={[styles.aadhaarChoiceTitle, { color: textPrimary }]}>Aadhaar OTP</Text>
                     <Text style={[styles.aadhaarChoiceSub, { color: textMuted }]}>
                       OTP to your Aadhaar-linked mobile
@@ -602,7 +610,8 @@ export default function Verification({ navigation }: any) {
                         style={[styles.secondaryActionBtn, { borderColor: border, backgroundColor: cardSubtleBg }]}
                         activeOpacity={0.8}
                         disabled={aadhaarBusy}
-                        onPress={handleDigiLocker}>
+                        onPress={handleDigiLocker}
+                        hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         {aadhaarBusy ? (
                           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                             <ActivityIndicator size="small" color={accent} style={{ marginRight: 8 }} />
@@ -656,7 +665,8 @@ export default function Verification({ navigation }: any) {
                             },
                           ]}
                           disabled={aadhaarNumber.replace(/\D/g, '').length !== 12}
-                          onPress={handleSendAadhaarOtp}>
+                          onPress={handleSendAadhaarOtp}
+                          hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                           <Text style={styles.sendOtpBtnText}>Send OTP</Text>
                         </TouchableOpacity>
                       </View>
@@ -705,7 +715,8 @@ export default function Verification({ navigation }: any) {
                   ]}
                   disabled={!aadhaarDone}
                   activeOpacity={0.85}
-                  onPress={nextStep}>
+                  onPress={nextStep}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={[styles.primaryBtnText, !aadhaarDone && { color: textMuted }]}>Continue</Text>
                 </TouchableOpacity>
               </View>
@@ -766,7 +777,8 @@ export default function Verification({ navigation }: any) {
                     ]}
                     activeOpacity={0.8}
                     disabled={selfieBusy}
-                    onPress={handleTakeSelfie}>
+                    onPress={handleTakeSelfie}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Camera size={16} color={textPrimary} style={{ marginRight: 6 }} />
                     <Text style={[styles.secondaryActionBtnText, { color: textPrimary }]}>
                       {selfieDone ? 'Retake' : 'Take selfie'}
@@ -787,7 +799,8 @@ export default function Verification({ navigation }: any) {
                       } else {
                         nextStep();
                       }
-                    }}>
+                    }}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={[styles.primaryBtnText, !selfieDone && { color: textMuted }]}>Continue</Text>
                   </TouchableOpacity>
                 </View>
@@ -883,7 +896,8 @@ export default function Verification({ navigation }: any) {
                   ]}
                   activeOpacity={0.8}
                   disabled={!isAccMatch || !isIfscValid || bankBusy}
-                  onPress={handleVerifyBank}>
+                  onPress={handleVerifyBank}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   {bankBusy ? (
                     <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                       <ActivityIndicator size="small" color={accent} style={{ marginRight: 8 }} />
@@ -913,7 +927,8 @@ export default function Verification({ navigation }: any) {
                   ]}
                   disabled={!isStep5Valid}
                   activeOpacity={0.85}
-                  onPress={nextStep}>
+                  onPress={nextStep}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={[styles.primaryBtnText, !isStep5Valid && { color: textMuted }]}>Continue</Text>
                 </TouchableOpacity>
               </View>
@@ -934,7 +949,8 @@ export default function Verification({ navigation }: any) {
                   <TouchableOpacity
                     style={[styles.selectBox, { backgroundColor: inputBg, borderColor: border }]}
                     activeOpacity={0.8}
-                    onPress={() => setActivePicker(activePicker === 'occ' ? null : 'occ')}>
+                    onPress={() => setActivePicker(activePicker === 'occ' ? null : 'occ')}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={[styles.selectText, { color: textPrimary }]}>{occupation}</Text>
                     <ChevronDown size={16} color={textMuted} />
                   </TouchableOpacity>
@@ -950,7 +966,8 @@ export default function Verification({ navigation }: any) {
                           onPress={() => {
                             setOccupation(item);
                             setActivePicker(null);
-                          }}>
+                          }}
+                          hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                           <Text
                             style={[
                               styles.dropdownItemText,
@@ -971,7 +988,8 @@ export default function Verification({ navigation }: any) {
                   <TouchableOpacity
                     style={[styles.selectBox, { backgroundColor: inputBg, borderColor: border }]}
                     activeOpacity={0.8}
-                    onPress={() => setActivePicker(activePicker === 'inc' ? null : 'inc')}>
+                    onPress={() => setActivePicker(activePicker === 'inc' ? null : 'inc')}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={[styles.selectText, { color: textPrimary }]}>{income}</Text>
                     <ChevronDown size={16} color={textMuted} />
                   </TouchableOpacity>
@@ -987,7 +1005,8 @@ export default function Verification({ navigation }: any) {
                           onPress={() => {
                             setIncome(item);
                             setActivePicker(null);
-                          }}>
+                          }}
+                          hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                           <Text
                             style={[
                               styles.dropdownItemText,
@@ -1008,7 +1027,8 @@ export default function Verification({ navigation }: any) {
                   <TouchableOpacity
                     style={[styles.selectBox, { backgroundColor: inputBg, borderColor: border }]}
                     activeOpacity={0.8}
-                    onPress={() => setActivePicker(activePicker === 'src' ? null : 'src')}>
+                    onPress={() => setActivePicker(activePicker === 'src' ? null : 'src')}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={[styles.selectText, { color: textPrimary }]}>{sourceOfFunds}</Text>
                     <ChevronDown size={16} color={textMuted} />
                   </TouchableOpacity>
@@ -1024,7 +1044,8 @@ export default function Verification({ navigation }: any) {
                           onPress={() => {
                             setSourceOfFunds(item);
                             setActivePicker(null);
-                          }}>
+                          }}
+                          hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                           <Text
                             style={[
                               styles.dropdownItemText,
@@ -1043,7 +1064,8 @@ export default function Verification({ navigation }: any) {
                 <TouchableOpacity
                   style={styles.checkboxRow}
                   activeOpacity={0.8}
-                  onPress={() => setDeclPep(!declPep)}>
+                  onPress={() => setDeclPep(!declPep)}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View
                     style={[
                       styles.checkboxBox,
@@ -1060,7 +1082,8 @@ export default function Verification({ navigation }: any) {
                 <TouchableOpacity
                   style={styles.checkboxRow}
                   activeOpacity={0.8}
-                  onPress={() => setDeclOwnFunds(!declOwnFunds)}>
+                  onPress={() => setDeclOwnFunds(!declOwnFunds)}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View
                     style={[
                       styles.checkboxBox,
@@ -1077,7 +1100,8 @@ export default function Verification({ navigation }: any) {
                 <TouchableOpacity
                   style={styles.checkboxRow}
                   activeOpacity={0.8}
-                  onPress={() => setDeclRisk(!declRisk)}>
+                  onPress={() => setDeclRisk(!declRisk)}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View
                     style={[
                       styles.checkboxBox,
@@ -1098,7 +1122,8 @@ export default function Verification({ navigation }: any) {
                   ]}
                   disabled={!isStep6Valid}
                   activeOpacity={0.85}
-                  onPress={nextStep}>
+                  onPress={nextStep}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={[styles.primaryBtnText, !isStep6Valid && { color: textMuted }]}>Continue</Text>
                 </TouchableOpacity>
               </View>
@@ -1142,7 +1167,8 @@ export default function Verification({ navigation }: any) {
                       <Text style={[styles.reviewValue, { color: textPrimary }]}>{row.value}</Text>
                       <TouchableOpacity
                         activeOpacity={0.7}
-                        onPress={() => setStep(row.targetStep)}>
+                        onPress={() => setStep(row.targetStep)}
+                        hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={[styles.reviewEditLink, { color: accent }]}>Edit</Text>
                       </TouchableOpacity>
                     </View>
@@ -1153,7 +1179,8 @@ export default function Verification({ navigation }: any) {
                 <TouchableOpacity
                   style={styles.checkboxRow}
                   activeOpacity={0.8}
-                  onPress={() => setFinalConsent(!finalConsent)}>
+                  onPress={() => setFinalConsent(!finalConsent)}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View
                     style={[
                       styles.checkboxBox,
@@ -1174,7 +1201,8 @@ export default function Verification({ navigation }: any) {
                   ]}
                   disabled={!finalConsent}
                   activeOpacity={0.85}
-                  onPress={handleSubmitKyc}>
+                  onPress={handleSubmitKyc}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={[styles.primaryBtnText, !finalConsent && { color: textMuted }]}>
                     Submit for verification
                   </Text>
@@ -1247,7 +1275,8 @@ export default function Verification({ navigation }: any) {
             <TouchableOpacity
               style={[styles.primaryBtn, { backgroundColor: accent, marginTop: 8 }]}
               activeOpacity={0.85}
-              onPress={() => navigation.goBack()}>
+              onPress={() => navigation.goBack()}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.primaryBtnText}>Explore markets meanwhile</Text>
             </TouchableOpacity>
           </View>
@@ -1298,7 +1327,8 @@ export default function Verification({ navigation }: any) {
                 setKycStatus('none');
                 setStep(1);
                 setMaxStep(1);
-              }}>
+              }}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={[styles.secondaryActionBtnText, { color: textPrimary }]}>Update details</Text>
             </TouchableOpacity>
           </View>

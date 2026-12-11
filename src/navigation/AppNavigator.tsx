@@ -23,6 +23,9 @@ import PersonalProfile from '../screens/PersonalProfile';
 import ReferralProgram from '../screens/ReferralProgram';
 import SettingsScreen from '../screens/SettingsScreen';
 import ApiKeyScreen from '../screens/ApiKeyScreen';
+import SupportScreen from '../screens/SupportScreen';
+import SubmitQuestionScreen from '../screens/SubmitQuestionScreen';
+import NotificationsScreen from '../screens/NotificationsScreen';
 import TabNavigator from './TabNavigator';
 import { StatusBar } from 'react-native';
 import { useTheme } from '../theme/ThemeContext';
@@ -34,14 +37,16 @@ export default function AppNavigator() {
   return (
     <NavigationContainer>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} {...({ backgroundColor: colors.background } as any)} />
-      <Stack.Navigator screenOptions={{ headerShown: false }} initialRouteName="Welcome">
+      <Stack.Navigator screenOptions={{ headerShown: false }} initialRouteName="Splash">
         <Stack.Screen name="Splash" component={Splash} />
         <Stack.Screen name="Welcome" component={Welcome} />
         <Stack.Screen name="Login" component={Login} />
         <Stack.Screen name="Register" component={Register} />
         <Stack.Screen name="VerifyOtp" component={VerifyOtp} />
         <Stack.Screen name="ForgotMpin" component={ForgotMpin} />
+        <Stack.Screen name="ForgotPassword" component={ForgotMpin} />
         <Stack.Screen name="NewMpin" component={NewMpin} />
+        <Stack.Screen name="ResetPassword" component={NewMpin} />
         <Stack.Screen name="AddInstrument" component={AddInstrument} />
         <Stack.Screen name="CopyTrading" component={CopyTrading} />
         <Stack.Screen name="Profile" component={Profile} />
@@ -60,6 +65,12 @@ export default function AppNavigator() {
         <Stack.Screen name="SettingsScreen" component={SettingsScreen} />
         <Stack.Screen name="ApiKeyScreen" component={ApiKeyScreen} />
         <Stack.Screen name="ApiKeys" component={ApiKeyScreen} />
+        <Stack.Screen name="Support" component={SupportScreen} />
+        <Stack.Screen name="SupportScreen" component={SupportScreen} />
+        <Stack.Screen name="SubmitQuestion" component={SubmitQuestionScreen} />
+        <Stack.Screen name="SubmitQuestionScreen" component={SubmitQuestionScreen} />
+        <Stack.Screen name="Notifications" component={NotificationsScreen} />
+        <Stack.Screen name="NotificationsScreen" component={NotificationsScreen} />
         <Stack.Screen name="MainTabs" component={TabNavigator} />
       </Stack.Navigator>
     </NavigationContainer>

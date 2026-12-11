@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -10,6 +10,7 @@ import {
   Platform,
   ScrollView,
   ImageBackground,
+  ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
@@ -21,9 +22,27 @@ import {
   Gift,
   Check,
   ArrowRight,
+  Eye,
+  EyeOff,
 } from 'lucide-react-native';
 import Svg, { Path } from 'react-native-svg';
 import { colors, radius } from '../theme/colors';
+import AuthToast, { ToastVariant } from '../components/AuthToast';
+import ApiResponseHandler from '../components/ApiResponseHandler';
+import {
+  getDevicePayload,
+  getOptionalFcmToken,
+  normalizeEmailInput,
+  normalizeIndianPhoneInput,
+  parseGatewayError,
+  signupStep1,
+  SignupStep1Request,
+  validateEmail,
+  validateIndianPhone,
+  validateName,
+  validateReferralId,
+  validateSignupMpin,
+} from '../services/authApiService';
 
 const BG_SIGNUP = require('../assets/images/bg_signup.png');
 
@@ -61,6 +80,7 @@ export default function Register({ navigation }: any) {
   const [mobileNumber, setMobileNumber] = useState('');
   const [email, setEmail] = useState('');
   const [mpin, setMpin] = useState('');
+  const [showMpin, setShowMpin] = useState(false);
   const [referralCode, setReferralCode] = useState('');
   const [showReferral, setShowReferral] = useState(false);
 
@@ -68,24 +88,166 @@ export default function Register({ navigation }: any) {
   const [taxResidentAccepted, setTaxResidentAccepted] = useState(false);
 
   const [focusedField, setFocusedField] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [errors, setErrors] = useState<Record<string, string | null>>({});
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastVariant, setToastVariant] = useState<ToastVariant>('error');
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = (msg: string, variant: ToastVariant = 'error') => {
+    setToastMsg(msg);
+    setToastVariant(variant);
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = setTimeout(() => {
+      setToastMsg(null);
+    }, 3500);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const isFormValid =
-    name.trim().length >= 2 &&
-    mobileNumber.replace(/[^0-9]/g, '').length >= 10 &&
-    email.includes('@') &&
-    email.includes('.') &&
-    mpin.length === 4 &&
+    !validateName(name) &&
+    !validateIndianPhone(mobileNumber) &&
+    !validateEmail(email) &&
+    !validateSignupMpin(mpin) &&
+    !validateReferralId(referralCode) &&
     termsAccepted &&
     taxResidentAccepted;
 
-  const handleCreateAccount = () => {
-    if (isFormValid) {
-      navigation.navigate('VerifyOtp', { phoneNumber: `+91 ${mobileNumber}` });
+  const handleMobileChange = (text: string) => {
+    const normalized = normalizeIndianPhoneInput(text);
+    setMobileNumber(normalized);
+    if (errors.mobile) {
+      setErrors((prev) => ({ ...prev, mobile: validateIndianPhone(normalized) }));
+    }
+  };
+
+  const handleMpinChange = (text: string) => {
+    const digits = text.replace(/[^0-9]/g, '').slice(0, 4);
+    setMpin(digits);
+    if (errors.mpin) {
+      setErrors((prev) => ({ ...prev, mpin: validateSignupMpin(digits) }));
+    }
+  };
+
+  const handleReferralChange = (text: string) => {
+    const digits = text.replace(/[^0-9]/g, '').slice(0, 12);
+    setReferralCode(digits);
+    if (errors.referral) {
+      setErrors((prev) => ({ ...prev, referral: validateReferralId(digits) }));
+    }
+  };
+
+  const runFieldValidation = (field: string) => {
+    let msg: string | null = null;
+    if (field === 'name') msg = validateName(name);
+    else if (field === 'mobile') msg = validateIndianPhone(mobileNumber);
+    else if (field === 'email') msg = validateEmail(email);
+    else if (field === 'mpin') msg = validateSignupMpin(mpin);
+    else if (field === 'referral') msg = validateReferralId(referralCode);
+    setErrors((prev) => ({ ...prev, [field]: msg }));
+  };
+
+  const validateAllFields = (): boolean => {
+    const nextErrors: Record<string, string | null> = {
+      name: validateName(name),
+      mobile: validateIndianPhone(mobileNumber),
+      email: validateEmail(email),
+      mpin: validateSignupMpin(mpin),
+      referral: showReferral && referralCode.trim().length > 0 ? validateReferralId(referralCode) : null,
+      checkboxes:
+        !termsAccepted || !taxResidentAccepted
+          ? 'Please accept Terms & Privacy Policy and confirm Indian tax residency'
+          : null,
+    };
+    setErrors(nextErrors);
+
+    const firstError =
+      nextErrors.name ||
+      nextErrors.mobile ||
+      nextErrors.email ||
+      nextErrors.mpin ||
+      nextErrors.referral ||
+      nextErrors.checkboxes;
+
+    if (firstError) {
+      showToast(firstError, 'error');
+      return false;
+    }
+    return true;
+  };
+
+  const handleCreateAccount = async () => {
+    if (loading) return;
+    if (!validateAllFields()) return;
+
+    const devicePayload = getDevicePayload();
+    const fcmToken = await getOptionalFcmToken();
+    const payload: SignupStep1Request = {
+      name: name.trim(),
+      email: email.trim().toLowerCase(),
+      country_code: '91',
+      phone: mobileNumber.trim(),
+      mpin: mpin.trim(),
+      ...(referralCode.trim() ? { referral_id: referralCode.trim() } : {}),
+      device_type: devicePayload.device_type,
+      device_info: devicePayload.device_info,
+      ...(fcmToken ? { fcm_token: fcmToken } : {}),
+    };
+
+    try {
+      setLoading(true);
+      const res = await signupStep1(payload);
+      if (res?.data?.otp_session_id) {
+        const backendMsg = res.message || 'OTP sent to your email and mobile number';
+        showToast(backendMsg, 'success');
+        navigation.navigate('VerifyOtp', {
+          purpose: 'signup',
+          otpSessionId: res.data.otp_session_id,
+          emailMasked: res.data.email_masked || payload.email,
+          mobileMasked: res.data.mobile_masked || `+91 ${payload.phone}`,
+          resendAfter: res.data.resend_after ?? 60,
+          step1Payload: payload,
+          displayName: payload.name,
+          initialMessage: backendMsg,
+          initialMessageVariant: 'success',
+        });
+      } else {
+        showToast(res?.message || 'Unable to start signup. Please try again.', 'error');
+      }
+    } catch (error: any) {
+      const parsed = parseGatewayError(error);
+      if (parsed.isNetworkError || parsed.httpStatus === 400 || parsed.httpStatus === 500 || parsed.isAuthExpired) {
+        ApiResponseHandler({
+          error,
+          navigation,
+          showToast: (msg) => showToast(msg, 'error'),
+        });
+      } else {
+        showToast(parsed.message, 'error');
+      }
+    } finally {
+      setLoading(false);
     }
   };
 
   const handleBack = () => {
-    navigation.goBack();
+    if (navigation.canGoBack()) {
+      navigation.goBack();
+    } else {
+      navigation.reset({
+        index: 0,
+        routes: [{ name: 'Welcome' }],
+      });
+    }
   };
 
   const handleLogin = () => {
@@ -95,6 +257,7 @@ export default function Register({ navigation }: any) {
   return (
     <ImageBackground source={BG_SIGNUP} style={styles.container} resizeMode="cover">
       <StatusBar barStyle="light-content" {...({ translucent: true, backgroundColor: 'transparent' } as any)} />
+      <AuthToast message={toastMsg} variant={toastVariant} />
 
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
         <View style={styles.topNavRow}>
@@ -102,7 +265,7 @@ export default function Register({ navigation }: any) {
             style={styles.navCircleBtn}
             onPress={handleBack}
             activeOpacity={0.7}
-          >
+            hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
             <ArrowLeft size={18} color={colors.text1} />
           </TouchableOpacity>
         </View>
@@ -117,127 +280,200 @@ export default function Register({ navigation }: any) {
             keyboardShouldPersistTaps="handled"
           >
             <View style={styles.headerSection}>
-              <Text style={styles.titleCreate}>Create</Text>
-              <Text style={styles.titleAccount}>account</Text>
+              <Text style={styles.titleRow}>
+                <Text style={styles.titleCreate}>Create </Text>
+                <Text style={styles.titleAccount}>account</Text>
+              </Text>
             </View>
 
             <View style={styles.formSection}>
-              <View
-                style={[
-                  styles.inputBox,
-                  focusedField === 'name' && styles.inputBoxFocused,
-                  name.length > 0 && styles.inputBoxFilled,
-                ]}
-              >
-                <User size={18} color={focusedField === 'name' ? colors.accent : colors.text3} style={styles.inputIcon} />
-                <TextInput
-                  style={styles.textInput}
-                  value={name}
-                  onChangeText={setName}
-                  placeholder="Name"
-                  placeholderTextColor={colors.text3}
-                  onFocus={() => setFocusedField('name')}
-                  onBlur={() => setFocusedField(null)}
-                />
+              <View>
+                <View
+                  style={[
+                    styles.inputBox,
+                    focusedField === 'name' && styles.inputBoxFocused,
+                    name.length > 0 && !errors.name && styles.inputBoxFilled,
+                    Boolean(errors.name) && styles.inputBoxError,
+                  ]}
+                >
+                  <User size={18} color={focusedField === 'name' ? colors.accent : colors.text3} style={styles.inputIcon} />
+                  <TextInput
+                    style={styles.textInput}
+                    value={name}
+                    onChangeText={(text) => {
+                      setName(text);
+                      if (errors.name) setErrors((prev) => ({ ...prev, name: validateName(text) }));
+                    }}
+                    placeholder="Full name"
+                    placeholderTextColor={colors.text3}
+                    autoComplete="off"
+                    textContentType="none"
+                    importantForAutofill="no"
+                    maxLength={50}
+                    onFocus={() => setFocusedField('name')}
+                    onBlur={() => {
+                      setFocusedField(null);
+                      if (name.length > 0) runFieldValidation('name');
+                    }}
+                  />
+                </View>
+                {!!errors.name && <Text style={styles.errorText}>{errors.name}</Text>}
               </View>
 
-              <View
-                style={[
-                  styles.inputBox,
-                  focusedField === 'mobile' && styles.inputBoxFocused,
-                  mobileNumber.length > 0 && styles.inputBoxFilled,
-                ]}
-              >
-                <Phone size={18} color={focusedField === 'mobile' ? colors.accent : colors.text3} style={styles.inputIcon} />
-                <TextInput
-                  style={styles.textInput}
-                  value={mobileNumber}
-                  onChangeText={setMobileNumber}
-                  placeholder="Mobile number"
-                  placeholderTextColor={colors.text3}
-                  keyboardType="phone-pad"
-                  maxLength={10}
-                  onFocus={() => setFocusedField('mobile')}
-                  onBlur={() => setFocusedField(null)}
-                />
+              <View>
+                <View
+                  style={[
+                    styles.inputBox,
+                    focusedField === 'mobile' && styles.inputBoxFocused,
+                    mobileNumber.length > 0 && !errors.mobile && styles.inputBoxFilled,
+                    Boolean(errors.mobile) && styles.inputBoxError,
+                  ]}
+                >
+                  <Phone size={18} color={focusedField === 'mobile' ? colors.accent : colors.text3} style={styles.inputIcon} />
+                  <TextInput
+                    style={styles.textInput}
+                    value={mobileNumber}
+                    onChangeText={handleMobileChange}
+                    placeholder="Mobile number"
+                    placeholderTextColor={colors.text3}
+                    keyboardType="phone-pad"
+                    autoComplete="off"
+                    textContentType="none"
+                    importantForAutofill="no"
+                    maxLength={10}
+                    onFocus={() => setFocusedField('mobile')}
+                    onBlur={() => {
+                      setFocusedField(null);
+                      if (mobileNumber.length > 0) runFieldValidation('mobile');
+                    }}
+                  />
+                </View>
+                {!!errors.mobile && <Text style={styles.errorText}>{errors.mobile}</Text>}
               </View>
 
-              <View
-                style={[
-                  styles.inputBox,
-                  focusedField === 'email' && styles.inputBoxFocused,
-                  email.length > 0 && styles.inputBoxFilled,
-                ]}
-              >
-                <Mail size={18} color={focusedField === 'email' ? colors.accent : colors.text3} style={styles.inputIcon} />
-                <TextInput
-                  style={styles.textInput}
-                  value={email}
-                  onChangeText={setEmail}
-                  placeholder="Email"
-                  placeholderTextColor={colors.text3}
-                  keyboardType="email-address"
-                  autoCapitalize="none"
-                  onFocus={() => setFocusedField('email')}
-                  onBlur={() => setFocusedField(null)}
-                />
+              <View>
+                <View
+                  style={[
+                    styles.inputBox,
+                    focusedField === 'email' && styles.inputBoxFocused,
+                    email.length > 0 && !errors.email && styles.inputBoxFilled,
+                    Boolean(errors.email) && styles.inputBoxError,
+                  ]}
+                >
+                  <Mail size={18} color={focusedField === 'email' ? colors.accent : colors.text3} style={styles.inputIcon} />
+                  <TextInput
+                    style={styles.textInput}
+                    value={email}
+                    onChangeText={(text) => {
+                      const cleaned = normalizeEmailInput(text);
+                      setEmail(cleaned);
+                      if (errors.email) setErrors((prev) => ({ ...prev, email: validateEmail(cleaned) }));
+                    }}
+                    placeholder="Email address"
+                    placeholderTextColor={colors.text3}
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoComplete="off"
+                    textContentType="none"
+                    importantForAutofill="no"
+                    maxLength={254}
+                    onFocus={() => setFocusedField('email')}
+                    onBlur={() => {
+                      setFocusedField(null);
+                      if (email.length > 0) runFieldValidation('email');
+                    }}
+                  />
+                </View>
+                {!!errors.email && <Text style={styles.errorText}>{errors.email}</Text>}
               </View>
 
-              <View
-                style={[
-                  styles.inputBox,
-                  focusedField === 'mpin' && styles.inputBoxFocused,
-                  mpin.length > 0 && styles.inputBoxFilled,
-                ]}
-              >
-                <Lock size={18} color={focusedField === 'mpin' ? colors.accent : colors.text3} style={styles.inputIcon} />
-                <TextInput
-                  style={styles.textInput}
-                  value={mpin}
-                  onChangeText={setMpin}
-                  placeholder="Create 4-digit MPIN"
-                  placeholderTextColor={colors.text3}
-                  keyboardType="numeric"
-                  secureTextEntry
-                  maxLength={4}
-                  onFocus={() => setFocusedField('mpin')}
-                  onBlur={() => setFocusedField(null)}
-                />
+              <View>
+                <View
+                  style={[
+                    styles.inputBox,
+                    focusedField === 'mpin' && styles.inputBoxFocused,
+                    mpin.length > 0 && !errors.mpin && styles.inputBoxFilled,
+                    Boolean(errors.mpin) && styles.inputBoxError,
+                  ]}
+                >
+                  <Lock size={18} color={focusedField === 'mpin' ? colors.accent : colors.text3} style={styles.inputIcon} />
+                  <TextInput
+                    style={styles.textInput}
+                    value={mpin}
+                    onChangeText={handleMpinChange}
+                    placeholder="4-digit MPIN"
+                    placeholderTextColor={colors.text3}
+                    keyboardType="number-pad"
+                    secureTextEntry={!showMpin}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoComplete="off"
+                    textContentType="none"
+                    importantForAutofill="no"
+                    maxLength={4}
+                    onFocus={() => setFocusedField('mpin')}
+                    onBlur={() => {
+                      setFocusedField(null);
+                      if (mpin.length > 0) runFieldValidation('mpin');
+                    }}
+                  />
+                  <TouchableOpacity
+                    onPress={() => setShowMpin((prev) => !prev)}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}
+                    activeOpacity={0.7}
+                  >
+                    {showMpin ? (
+                      <EyeOff size={18} color={colors.text3} />
+                    ) : (
+                      <Eye size={18} color={colors.text3} />
+                    )}
+                  </TouchableOpacity>
+                </View>
+                {!!errors.mpin && <Text style={styles.errorText}>{errors.mpin}</Text>}
               </View>
 
               <TouchableOpacity
                 style={styles.referralLinkBtn}
                 onPress={() => setShowReferral(!showReferral)}
                 activeOpacity={0.7}
-              >
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.referralLinkText}>
                   {showReferral ? 'Hide referral' : 'Have a referral?'}
                 </Text>
               </TouchableOpacity>
 
               {showReferral && (
-                <View
-                  style={[
-                    styles.inputBox,
-                    focusedField === 'referral' && styles.inputBoxFocused,
-                    referralCode.length > 0 && styles.inputBoxFilled,
-                  ]}
-                >
-                  <Gift
-                    size={18}
-                    color={focusedField === 'referral' ? colors.accent : colors.text3}
-                    style={styles.inputIcon}
-                  />
-                  <TextInput
-                    style={styles.textInput}
-                    value={referralCode}
-                    onChangeText={setReferralCode}
-                    placeholder="Referral code"
-                    placeholderTextColor={colors.text3}
-                    autoCapitalize="characters"
-                    onFocus={() => setFocusedField('referral')}
-                    onBlur={() => setFocusedField(null)}
-                  />
+                <View>
+                  <View
+                    style={[
+                      styles.inputBox,
+                      focusedField === 'referral' && styles.inputBoxFocused,
+                      referralCode.length > 0 && !errors.referral && styles.inputBoxFilled,
+                      Boolean(errors.referral) && styles.inputBoxError,
+                    ]}
+                  >
+                    <Gift
+                      size={18}
+                      color={focusedField === 'referral' ? colors.accent : colors.text3}
+                      style={styles.inputIcon}
+                    />
+                    <TextInput
+                      style={styles.textInput}
+                      value={referralCode}
+                      onChangeText={handleReferralChange}
+                      placeholder="Referral code"
+                      placeholderTextColor={colors.text3}
+                      keyboardType="number-pad"
+                      maxLength={12}
+                      onFocus={() => setFocusedField('referral')}
+                      onBlur={() => {
+                        setFocusedField(null);
+                        if (referralCode.length > 0) runFieldValidation('referral');
+                      }}
+                    />
+                  </View>
+                  {!!errors.referral && <Text style={styles.errorText}>{errors.referral}</Text>}
                 </View>
               )}
             </View>
@@ -245,9 +481,15 @@ export default function Register({ navigation }: any) {
             <View style={styles.checkboxSection}>
               <TouchableOpacity
                 style={styles.checkboxRow}
-                onPress={() => setTermsAccepted(!termsAccepted)}
+                onPress={() => {
+                  const next = !termsAccepted;
+                  setTermsAccepted(next);
+                  if (next && taxResidentAccepted && errors.checkboxes) {
+                    setErrors((prev) => ({ ...prev, checkboxes: null }));
+                  }
+                }}
                 activeOpacity={0.8}
-              >
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <View style={[styles.customCheckbox, termsAccepted && styles.customCheckboxActive]}>
                   {termsAccepted && <Check size={13} color={colors.text1} strokeWidth={2.5} />}
                 </View>
@@ -261,9 +503,15 @@ export default function Register({ navigation }: any) {
 
               <TouchableOpacity
                 style={styles.checkboxRow}
-                onPress={() => setTaxResidentAccepted(!taxResidentAccepted)}
+                onPress={() => {
+                  const next = !taxResidentAccepted;
+                  setTaxResidentAccepted(next);
+                  if (termsAccepted && next && errors.checkboxes) {
+                    setErrors((prev) => ({ ...prev, checkboxes: null }));
+                  }
+                }}
                 activeOpacity={0.8}
-              >
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <View style={[styles.customCheckbox, taxResidentAccepted && styles.customCheckboxActive]}>
                   {taxResidentAccepted && <Check size={13} color={colors.text1} strokeWidth={2.5} />}
                 </View>
@@ -271,6 +519,7 @@ export default function Register({ navigation }: any) {
                   I confirm that I am solely a tax resident of India and not of any other country.
                 </Text>
               </TouchableOpacity>
+              {!!errors.checkboxes && <Text style={styles.errorText}>{errors.checkboxes}</Text>}
             </View>
 
             <TouchableOpacity
@@ -279,17 +528,28 @@ export default function Register({ navigation }: any) {
                 isFormValid ? styles.createBtnActive : styles.createBtnDisabled,
               ]}
               onPress={handleCreateAccount}
-              disabled={!isFormValid}
+              disabled={loading}
               activeOpacity={0.85}
-            >
-              <Text
-                style={[
-                  styles.createBtnText,
-                  isFormValid ? styles.createTextActive : styles.createTextDisabled,
-                ]}
-              >
-                Create account
-              </Text>
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+              {loading ? (
+                <ActivityIndicator size="small" color={colors.text1} />
+              ) : (
+                <View style={styles.createBtnInner}>
+                  <Text
+                    style={[
+                      styles.createBtnText,
+                      isFormValid ? styles.createTextActive : styles.createTextDisabled,
+                    ]}
+                  >
+                    Create account
+                  </Text>
+                  <ArrowRight
+                    size={16}
+                    color={isFormValid ? colors.text1 : colors.text3}
+                    style={{ marginLeft: 8 }}
+                  />
+                </View>
+              )}
             </TouchableOpacity>
 
             <View style={styles.dividerRow}>
@@ -297,7 +557,7 @@ export default function Register({ navigation }: any) {
             </View>
 
             <View style={styles.socialSection}>
-              <TouchableOpacity style={styles.socialBtn} activeOpacity={0.75}>
+              <TouchableOpacity style={styles.socialBtn} activeOpacity={0.75} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <View style={styles.socialIconBox}>
                   <GoogleLogo />
                 </View>
@@ -305,18 +565,20 @@ export default function Register({ navigation }: any) {
                 <ArrowRight size={16} color={colors.text3} />
               </TouchableOpacity>
 
-              <TouchableOpacity style={styles.socialBtn} activeOpacity={0.75}>
-                <View style={styles.socialIconBox}>
-                  <AppleLogo />
-                </View>
-                <Text style={styles.socialBtnText}>Continue with Apple</Text>
-                <ArrowRight size={16} color={colors.text3} />
-              </TouchableOpacity>
+              {Platform.OS === 'ios' && (
+                <TouchableOpacity style={styles.socialBtn} activeOpacity={0.75} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+                  <View style={styles.socialIconBox}>
+                    <AppleLogo />
+                  </View>
+                  <Text style={styles.socialBtnText}>Continue with Apple</Text>
+                  <ArrowRight size={16} color={colors.text3} />
+                </TouchableOpacity>
+              )}
             </View>
 
             <View style={styles.bottomPromptRow}>
               <Text style={styles.promptNormal}>Already have an account? </Text>
-              <TouchableOpacity onPress={handleLogin} activeOpacity={0.7}>
+              <TouchableOpacity onPress={handleLogin} activeOpacity={0.7} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <Text style={styles.promptLogin}>Log in</Text>
               </TouchableOpacity>
             </View>
@@ -361,21 +623,25 @@ const styles = StyleSheet.create({
     paddingBottom: 28,
   },
   headerSection: {
-    marginBottom: 18,
+    marginBottom: 22,
+    alignItems: 'center',
+  },
+  titleRow: {
+    textAlign: 'center',
   },
   titleCreate: {
     color: colors.text1,
-    fontSize: 32,
+    fontSize: 30,
     fontWeight: '800',
     letterSpacing: -0.5,
-    lineHeight: 38,
+    lineHeight: 36,
   },
   titleAccount: {
     color: colors.accent,
-    fontSize: 32,
+    fontSize: 30,
     fontWeight: '800',
     letterSpacing: -0.5,
-    lineHeight: 38,
+    lineHeight: 36,
   },
   formSection: {
     gap: 12,
@@ -396,9 +662,16 @@ const styles = StyleSheet.create({
   inputBoxFilled: {
     borderColor: colors.accent,
   },
-  referralBoxActive: {
-    borderColor: colors.accent,
-    backgroundColor: colors.bg2,
+  inputBoxError: {
+    borderColor: colors.neg,
+  },
+  errorText: {
+    color: colors.neg,
+    fontSize: 11,
+    fontWeight: '500',
+    marginTop: 5,
+    marginLeft: 4,
+    lineHeight: 15,
   },
   inputIcon: {
     marginRight: 12,
@@ -456,6 +729,7 @@ const styles = StyleSheet.create({
   blueLink: {
     color: colors.accent,
     fontWeight: '500',
+    textDecorationLine: 'underline',
   },
   createBtn: {
     height: 50,
@@ -463,6 +737,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 18,
+  },
+  createBtnInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   createBtnDisabled: {
     backgroundColor: colors.bg2,

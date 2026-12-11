@@ -41,6 +41,10 @@ export default function TabNavigator() {
           fontSize: 10,
           fontWeight: '600',
         },
+        tabBarItemStyle: {
+          minHeight: 48,
+          paddingVertical: 2,
+        },
       }}>
       <Tab.Screen
         name="HomeTab"

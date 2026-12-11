@@ -57,10 +57,10 @@ export default function AuthModal({ visible, onClose, initialMode }: AuthModalPr
                     <Text style={styles.logoText}>SunCrypto | INDIA</Text>
                   </View>
                   <View style={styles.headerRight}>
-                    <TouchableOpacity onPress={() => setMode(mode === 'login' ? 'signup' : 'login')}>
+                    <TouchableOpacity onPress={() => setMode(mode === 'login' ? 'signup' : 'login')} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       <Text style={styles.headerToggleBtn}>{mode === 'login' ? 'Sign Up' : 'Log In'}</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
+                    <TouchableOpacity onPress={onClose} style={styles.closeBtn} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       <X size={20} color={colors.textSecondary} />
                     </TouchableOpacity>
                   </View>
@@ -68,7 +68,7 @@ export default function AuthModal({ visible, onClose, initialMode }: AuthModalPr
 
                 <Text style={styles.title}>{mode === 'login' ? 'Log In' : 'Sign Up'}</Text>
 
-                <TouchableOpacity style={styles.googleBtn}>
+                <TouchableOpacity style={styles.googleBtn} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View style={styles.googleIconPlaceholder}>
                     <GoogleIcon />
                   </View>
@@ -91,6 +91,9 @@ export default function AuthModal({ visible, onClose, initialMode }: AuthModalPr
                     onChangeText={setEmail}
                     keyboardType="email-address"
                     autoCapitalize="none"
+                    autoComplete="off"
+                    textContentType="none"
+                    importantForAutofill="no"
                   />
                 </View>
                 <View style={styles.inputContainer}>
@@ -101,6 +104,9 @@ export default function AuthModal({ visible, onClose, initialMode }: AuthModalPr
                     value={password}
                     onChangeText={setPassword}
                     secureTextEntry
+                    autoComplete="off"
+                    textContentType="none"
+                    importantForAutofill="no"
                   />
                 </View>
 
@@ -125,7 +131,8 @@ export default function AuthModal({ visible, onClose, initialMode }: AuthModalPr
 
                 <TouchableOpacity style={styles.submitBtn} onPress={() => {
                   if (mode === 'login') setView('securityVerification');
-                }}>
+                }}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.submitBtnText}>{mode === 'login' ? 'Log In' : 'Sign Up'}</Text>
                 </TouchableOpacity>
 
@@ -133,19 +140,19 @@ export default function AuthModal({ visible, onClose, initialMode }: AuthModalPr
                 {mode === 'login' ? (
                   <>
                     <View style={styles.loginLinksRow}>
-                      <TouchableOpacity onPress={() => setView('forgotEmail')}>
+                      <TouchableOpacity onPress={() => setView('forgotEmail')} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={styles.linkText}>Forgot Email ID?</Text>
                       </TouchableOpacity>
-                      <TouchableOpacity onPress={() => setView('forgotPassword')}>
+                      <TouchableOpacity onPress={() => setView('forgotPassword')} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={styles.linkText}>Forgot Password?</Text>
                       </TouchableOpacity>
-                      <TouchableOpacity onPress={() => setView('lost2fa')}>
+                      <TouchableOpacity onPress={() => setView('lost2fa')} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={styles.linkText}>Lost 2FA Token?</Text>
                       </TouchableOpacity>
                     </View>
                     <View style={styles.signupPromptRow}>
                       <Text style={styles.grayText}>Don't have an Account? </Text>
-                      <TouchableOpacity onPress={() => setMode('signup')}>
+                      <TouchableOpacity onPress={() => setMode('signup')} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={styles.primaryText}>Sign Up</Text>
                       </TouchableOpacity>
                     </View>
@@ -157,17 +164,17 @@ export default function AuthModal({ visible, onClose, initialMode }: AuthModalPr
                   <>
                     <View style={[styles.signupPromptRow, { marginTop: 16 }]}>
                       <Text style={styles.grayText}>Already have an account? </Text>
-                      <TouchableOpacity onPress={() => setMode('login')}>
+                      <TouchableOpacity onPress={() => setMode('login')} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                         <Text style={styles.primaryText}>Log In</Text>
                       </TouchableOpacity>
                     </View>
-                    <TouchableOpacity style={styles.checkboxRow} onPress={() => setAgreeTerms(!agreeTerms)}>
+                    <TouchableOpacity style={styles.checkboxRow} onPress={() => setAgreeTerms(!agreeTerms)} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       {agreeTerms ? <CheckSquare size={16} color={colors.primary} /> : <Square size={16} color={colors.textSecondary} />}
                       <Text style={styles.checkboxText}>
                         I agree to SunCrypto India <Text style={styles.primaryTextUnderline}>Terms of Service</Text> and <Text style={styles.primaryTextUnderline}>Privacy Policy</Text>
                       </Text>
                     </TouchableOpacity>
-                    <TouchableOpacity style={styles.checkboxRow} onPress={() => setAgreeTax(!agreeTax)}>
+                    <TouchableOpacity style={styles.checkboxRow} onPress={() => setAgreeTax(!agreeTax)} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                       {agreeTax ? <CheckSquare size={16} color={colors.primary} /> : <Square size={16} color={colors.textSecondary} />}
                       <Text style={styles.checkboxText}>
                         I am currently residing in India and qualify as an Indian tax resident
@@ -177,7 +184,7 @@ export default function AuthModal({ visible, onClose, initialMode }: AuthModalPr
                 )}
 
                 <View style={styles.bottomFooter}>
-                  <TouchableOpacity onPress={toggleTheme} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
+                  <TouchableOpacity onPress={toggleTheme} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={styles.grayText}>Appearance: {isDark ? 'Dark' : 'Light'}</Text>
                     <ChevronRight size={14} color={colors.textSecondary} />
                   </TouchableOpacity>
@@ -187,7 +194,7 @@ export default function AuthModal({ visible, onClose, initialMode }: AuthModalPr
             ) : view === 'forgotEmail' ? (
               <>
                 <View style={styles.subHeader}>
-                  <TouchableOpacity onPress={() => setView('main')} style={{ paddingRight: 16 }}>
+                  <TouchableOpacity onPress={() => setView('main')} style={{ paddingRight: 16 }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <ArrowLeft size={20} color={colors.textPrimary} />
                   </TouchableOpacity>
                   <Text style={styles.subHeaderTitle}>Forgot Registered Email ID?</Text>
@@ -196,14 +203,14 @@ export default function AuthModal({ visible, onClose, initialMode }: AuthModalPr
                 <View style={styles.inputContainer}>
                   <TextInput style={styles.input} placeholder="Phone Number" placeholderTextColor={colors.textSecondary} keyboardType="phone-pad" />
                 </View>
-                <TouchableOpacity style={styles.submitBtn}>
+                <TouchableOpacity style={styles.submitBtn} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.submitBtnText}>Send OTP</Text>
                 </TouchableOpacity>
               </>
             ) : view === 'forgotPassword' ? (
               <>
                 <View style={styles.subHeader}>
-                  <TouchableOpacity onPress={() => setView('main')} style={{ paddingRight: 16 }}>
+                  <TouchableOpacity onPress={() => setView('main')} style={{ paddingRight: 16 }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <ArrowLeft size={20} color={colors.textPrimary} />
                   </TouchableOpacity>
                   <Text style={styles.subHeaderTitle}>Reset Password</Text>
@@ -215,19 +222,19 @@ export default function AuthModal({ visible, onClose, initialMode }: AuthModalPr
                   <Info size={16} color={colors.textSecondary} style={{ marginRight: 8, marginTop: 2 }} />
                   <Text style={styles.alertText}>Withdrawals will be disabled for 24 hours after you make password / 2FA changes to protect your account.</Text>
                 </View>
-                <TouchableOpacity style={styles.submitBtn}>
+                <TouchableOpacity style={styles.submitBtn} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.submitBtnText}>Get Reset Code</Text>
                 </TouchableOpacity>
               </>
             ) : view === 'lost2fa' ? (
               <>
                 <View style={styles.subHeader}>
-                  <TouchableOpacity onPress={() => setView('main')} style={{ paddingRight: 16 }}>
+                  <TouchableOpacity onPress={() => setView('main')} style={{ paddingRight: 16 }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <ArrowLeft size={20} color={colors.textPrimary} />
                   </TouchableOpacity>
                   <Text style={styles.subHeaderTitle}>Disable 2FA</Text>
                 </View>
-                <TouchableOpacity style={styles.googleBtn}>
+                <TouchableOpacity style={styles.googleBtn} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <View style={styles.googleIconPlaceholder}>
                     <GoogleIcon />
                   </View>
@@ -241,19 +248,19 @@ export default function AuthModal({ visible, onClose, initialMode }: AuthModalPr
                 </View>
 
                 <View style={styles.inputContainer}>
-                  <TextInput style={styles.input} placeholder="Email" placeholderTextColor={colors.textSecondary} keyboardType="email-address" autoCapitalize="none" />
+                  <TextInput style={styles.input} placeholder="Email" placeholderTextColor={colors.textSecondary} keyboardType="email-address" autoCapitalize="none" autoComplete="off" textContentType="none" importantForAutofill="no" />
                 </View>
                 <View style={styles.inputContainer}>
-                  <TextInput style={styles.input} placeholder="Password" placeholderTextColor={colors.textSecondary} secureTextEntry />
+                  <TextInput style={styles.input} placeholder="Password" placeholderTextColor={colors.textSecondary} secureTextEntry autoComplete="off" textContentType="none" importantForAutofill="no" />
                 </View>
-                <TouchableOpacity style={styles.submitBtn}>
+                <TouchableOpacity style={styles.submitBtn} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.submitBtnText}>Log In</Text>
                 </TouchableOpacity>
               </>
             ) : view === 'securityVerification' ? (
               <>
                 <View style={styles.subHeader}>
-                  <TouchableOpacity onPress={() => setView('main')} style={{ paddingRight: 16, height: 40, justifyContent: 'center', alignItems: 'center' }}>
+                  <TouchableOpacity onPress={() => setView('main')} style={{ paddingRight: 16, height: 40, justifyContent: 'center', alignItems: 'center' }} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <ArrowLeft size={20} color={colors.textPrimary} />
                   </TouchableOpacity>
                   <Text style={styles.subHeaderTitle}>Security Verification</Text>
@@ -288,7 +295,7 @@ export default function AuthModal({ visible, onClose, initialMode }: AuthModalPr
                   <Text style={{ fontSize: 12, color: colors.textSecondary }}>Resend Code</Text>
                 </View>
 
-                <TouchableOpacity style={styles.submitBtn}>
+                <TouchableOpacity style={styles.submitBtn} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={styles.submitBtnText}>Submit</Text>
                 </TouchableOpacity>
 

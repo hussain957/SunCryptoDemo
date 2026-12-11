@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -13,7 +13,19 @@ import {
   StatusBar,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../theme/ThemeContext';
+import { useAuth } from '../context/AuthContext';
+import AuthToast, { ToastVariant } from '../components/AuthToast';
+import ChangeEmailModal from '../components/ChangeEmailModal';
+import ChangeMobileModal from '../components/ChangeMobileModal';
+import ChangeNameModal from '../components/ChangeNameModal';
+import WithdrawalLockModal from '../components/WithdrawalLockModal';
+import {
+  AUTH_STORAGE_KEYS,
+  getProfileUser,
+  UserProfileData,
+} from '../services/authApiService';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -29,9 +41,65 @@ import {
   Moon,
 } from 'lucide-react-native';
 
+const PROFILE_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatProfileDate(iso?: string | null): string {
+  if (!iso || typeof iso !== 'string') return '—';
+  const match = iso.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return iso;
+  const [, y, m, d] = match;
+  return `${d} ${PROFILE_MONTHS[Number(m) - 1] || m} ${y}`;
+}
+
+function formatKycStatus(status?: string | null): string {
+  switch (status) {
+    case 'approved':
+      return 'Verified';
+    case 'pending':
+      return 'Pending review';
+    case 'rejected':
+      return 'Rejected';
+    case 'resubmission_required':
+      return 'Resubmission required';
+    case 'not_started':
+    default:
+      return 'Not started';
+  }
+}
+
 export default function PersonalProfile({ navigation }: any) {
   const { colors, isDark, toggleTheme } = useTheme();
+  const { token, user, profileData, updateProfileFromApi } = useAuth();
   const insets = useSafeAreaInsets();
+  const [profile, setProfile] = useState<UserProfileData | null>(profileData);
+  const fetchingProfileRef = useRef(false);
+
+  const loadProfile = useCallback(async () => {
+    if (fetchingProfileRef.current) return;
+    fetchingProfileRef.current = true;
+    try {
+      const activeToken =
+        token || (await AsyncStorage.getItem(AUTH_STORAGE_KEYS.TOKEN));
+      if (!activeToken) return;
+      const res = await getProfileUser(activeToken);
+      if (res?.data) {
+        setProfile(res.data);
+        await updateProfileFromApi(res.data);
+      }
+    } catch {
+      // Handled via auth flow
+    } finally {
+      fetchingProfileRef.current = false;
+    }
+  }, [token, updateProfileFromApi]);
+
+  useEffect(() => {
+    if (profileData) setProfile(profileData);
+  }, [profileData]);
+
+  useEffect(() => {
+    loadProfile();
+  }, [loadProfile]);
 
   // Nominee State
   const [nomineeAdded, setNomineeAdded] = useState(false);
@@ -41,17 +109,27 @@ export default function PersonalProfile({ navigation }: any) {
   const [inputName, setInputName] = useState('');
   const [inputRelation, setInputRelation] = useState('Spouse');
 
-  // Change Modal State (for Email / Mobile)
-  const [changeModalVisible, setChangeModalVisible] = useState(false);
-  const [changeType, setChangeType] = useState<'email' | 'mobile'>('email');
-  const [changeInput, setChangeInput] = useState('');
+  // Change Modal State (for Name / Email / Mobile)
+  const [changeNameModalVisible, setChangeNameModalVisible] = useState(false);
+  const [changeEmailModalVisible, setChangeEmailModalVisible] = useState(false);
+  const [changeMobileModalVisible, setChangeMobileModalVisible] = useState(false);
+  const [withdrawLockModal, setWithdrawLockModal] = useState<{
+    visible: boolean;
+    lockedUntil: string | null;
+    message?: string;
+  }>({ visible: false, lockedUntil: null });
 
-  const showToast = (msg: string) => {
-    if (Platform.OS === 'android') {
-      ToastAndroid.show(msg, ToastAndroid.SHORT);
-    } else {
-      Alert.alert('', msg);
-    }
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastVariant, setToastVariant] = useState<ToastVariant>('success');
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = (msg: string, variant: ToastVariant = 'success') => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToastVariant(variant);
+    setToastMsg(msg);
+    toastTimerRef.current = setTimeout(() => {
+      setToastMsg(null);
+    }, 2800);
   };
 
   // Theming
@@ -69,18 +147,11 @@ export default function PersonalProfile({ navigation }: any) {
   const warnSoft = isDark ? 'rgba(245, 165, 36, 0.14)' : 'rgba(178, 107, 0, 0.12)';
 
   const handleOpenChange = (type: 'email' | 'mobile') => {
-    setChangeType(type);
-    setChangeInput('');
-    setChangeModalVisible(true);
-  };
-
-  const handleSaveChange = () => {
-    if (!changeInput.trim()) {
-      showToast(`Please enter valid ${changeType}`);
+    if (type === 'email') {
+      setChangeEmailModalVisible(true);
       return;
     }
-    setChangeModalVisible(false);
-    showToast(changeType === 'email' ? 'Verification code sent to email' : 'OTP sent to mobile');
+    setChangeMobileModalVisible(true);
   };
 
   const handleSaveNominee = () => {
@@ -109,7 +180,7 @@ export default function PersonalProfile({ navigation }: any) {
             style={[styles.backBtn, { backgroundColor: btnSecondaryBg }]}
             onPress={() => navigation.goBack()}
             activeOpacity={0.7}
-            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}>
+            hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
             <ArrowLeft size={18} color={text1} />
           </TouchableOpacity>
           <Text style={[styles.headerTitle, { color: text1 }]}>Profile</Text>
@@ -119,7 +190,8 @@ export default function PersonalProfile({ navigation }: any) {
         <TouchableOpacity
           style={[styles.themeBtn, { backgroundColor: btnSecondaryBg }]}
           onPress={toggleTheme}
-          activeOpacity={0.7}>
+          activeOpacity={0.7}
+          hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
           {isDark ? <Sun size={17} color="#F5A524" /> : <Moon size={17} color="#555A65" />}
         </TouchableOpacity>
       </View>
@@ -143,27 +215,43 @@ export default function PersonalProfile({ navigation }: any) {
           </View>
 
           <View style={styles.rowsList}>
-            {/* Full Name */}
+            {/* Full Name with Change button */}
             <View style={[styles.row, { borderBottomColor: borderSubtleCol }]}>
-              <Text style={[styles.rowLabel, { color: text2 }]}>Full name (as per PAN)</Text>
-              <Text style={[styles.rowValue, { color: text1 }]}>Rahul Sharma</Text>
+              <Text style={[styles.rowLabel, { color: text2 }]}>Full name</Text>
+              <View style={styles.valueWithBtn}>
+                <Text style={[styles.rowValue, { color: text1 }]}>
+                  {profile?.name || (user.name && user.name !== 'Trader' ? user.name : '—')}
+                </Text>
+                <TouchableOpacity
+                  style={[styles.smallBtn, { backgroundColor: btnSecondaryBg }]}
+                  activeOpacity={0.8}
+                  onPress={() => setChangeNameModalVisible(true)}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
+                  <Text style={[styles.smallBtnText, { color: text1 }]}>Change</Text>
+                </TouchableOpacity>
+              </View>
             </View>
 
             {/* UID */}
             <View style={[styles.row, { borderBottomColor: borderSubtleCol }]}>
               <Text style={[styles.rowLabel, { color: text2 }]}>UID</Text>
-              <Text style={[styles.rowValue, styles.monoText, { color: text1 }]}>48 120 993</Text>
+              <Text style={[styles.rowValue, styles.monoText, { color: text1 }]}>
+                {profile?.user_id || user.uid || '—'}
+              </Text>
             </View>
 
             {/* Email with Change button */}
             <View style={[styles.row, { borderBottomColor: borderSubtleCol }]}>
               <Text style={[styles.rowLabel, { color: text2 }]}>Email</Text>
               <View style={styles.valueWithBtn}>
-                <Text style={[styles.rowValue, { color: text1 }]}>r••••••@gmail.com</Text>
+                <Text style={[styles.rowValue, { color: text1 }]}>
+                  {profile?.email || user.email || '—'}
+                </Text>
                 <TouchableOpacity
                   style={[styles.smallBtn, { backgroundColor: btnSecondaryBg }]}
                   activeOpacity={0.8}
-                  onPress={() => handleOpenChange('email')}>
+                  onPress={() => handleOpenChange('email')}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={[styles.smallBtnText, { color: text1 }]}>Change</Text>
                 </TouchableOpacity>
               </View>
@@ -173,185 +261,145 @@ export default function PersonalProfile({ navigation }: any) {
             <View style={[styles.row, { borderBottomColor: borderSubtleCol }]}>
               <Text style={[styles.rowLabel, { color: text2 }]}>Mobile</Text>
               <View style={styles.valueWithBtn}>
-                <Text style={[styles.rowValue, { color: text1 }]}>+91 98•••••210</Text>
+                <Text style={[styles.rowValue, { color: text1 }]}>
+                  {profile?.mobile || user.phone || '—'}
+                </Text>
                 <TouchableOpacity
                   style={[styles.smallBtn, { backgroundColor: btnSecondaryBg }]}
                   activeOpacity={0.8}
-                  onPress={() => handleOpenChange('mobile')}>
+                  onPress={() => handleOpenChange('mobile')}
+                  hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                   <Text style={[styles.smallBtnText, { color: text1 }]}>Change</Text>
                 </TouchableOpacity>
               </View>
             </View>
 
-            {/* PAN */}
+            {/* Account Status */}
+            <View style={[styles.row, { borderBottomColor: borderSubtleCol }]}>
+              <Text style={[styles.rowLabel, { color: text2 }]}>Account status</Text>
+              <View style={[styles.statusPill, { backgroundColor: profile?.account_status === 'active' ? posSoft : warnSoft }]}>
+                <View style={[styles.statusDot, { backgroundColor: profile?.account_status === 'active' ? posColor : warnColor }]} />
+                <Text style={[styles.statusPillText, { color: profile?.account_status === 'active' ? posColor : warnColor }]}>
+                  {profile?.account_status
+                    ? profile.account_status.charAt(0).toUpperCase() + profile.account_status.slice(1)
+                    : '—'}
+                </Text>
+              </View>
+            </View>
+
+            {/* Referral Code */}
+            <View style={[styles.row, { borderBottomColor: borderSubtleCol }]}>
+              <Text style={[styles.rowLabel, { color: text2 }]}>Referral code</Text>
+              <Text style={[styles.rowValue, styles.monoText, { color: text1 }]}>
+                {profile?.referral_code || '—'}
+              </Text>
+            </View>
+
+            {/* Member Since */}
+            <View style={[styles.row, { borderBottomWidth: 0 }]}>
+              <Text style={[styles.rowLabel, { color: text2 }]}>Member since</Text>
+              <Text style={[styles.rowValue, { color: text1 }]}>
+                {formatProfileDate(profile?.created_at)}
+              </Text>
+            </View>
+
+            {/* Commented out — fields not available in GET /user/profile yet
             <View style={[styles.row, { borderBottomColor: borderSubtleCol }]}>
               <Text style={[styles.rowLabel, { color: text2 }]}>PAN</Text>
               <Text style={[styles.rowValue, styles.monoText, { color: text1 }]}>ABCPS••••K</Text>
             </View>
-
-            {/* Date of Birth */}
             <View style={[styles.row, { borderBottomColor: borderSubtleCol }]}>
               <Text style={[styles.rowLabel, { color: text2 }]}>Date of birth</Text>
               <Text style={[styles.rowValue, { color: text1 }]}>••/••/1994</Text>
             </View>
-
-            {/* Address */}
             <View style={[styles.row, { borderBottomColor: borderSubtleCol }]}>
               <Text style={[styles.rowLabel, { color: text2 }]}>Address</Text>
               <Text style={[styles.rowValue, { color: text1 }]}>Bengaluru, Karnataka</Text>
             </View>
-
-            {/* Member Since */}
-            <View style={[styles.row, { borderBottomColor: borderSubtleCol }]}>
-              <Text style={[styles.rowLabel, { color: text2 }]}>Member since</Text>
-              <Text style={[styles.rowValue, { color: text1 }]}>Mar 2024</Text>
-            </View>
-
-            {/* Telegram with Link button */}
             <View style={[styles.row, { borderBottomWidth: 0 }]}>
               <Text style={[styles.rowLabel, { color: text2 }]}>Telegram</Text>
-              <View style={styles.valueWithBtn}>
-                <Text style={[styles.rowValue, { color: text3 }]}>Not linked</Text>
-                <TouchableOpacity
-                  style={[styles.smallBtn, { backgroundColor: btnSecondaryBg }]}
-                  activeOpacity={0.8}
-                  onPress={() => showToast('Open @MoonExchangeBot to link')}>
-                  <Text style={[styles.smallBtnText, { color: text1 }]}>Link</Text>
-                </TouchableOpacity>
-              </View>
+              ...
             </View>
+            */}
           </View>
         </View>
 
-        {/* ---------------- CARD 2: VERIFICATION ---------------- */}
+        {/* ---------------- CARD 2: VERIFICATION (Dynamic from GET /user/profile) ---------------- */}
         <View style={[styles.card, { backgroundColor: cardBg, borderColor: borderCol }]}>
           <View style={styles.cardHeader}>
-            <Text style={[styles.cardTitle, { color: text1 }]}>Verification</Text>
+            <Text style={[styles.cardTitle, { color: text1 }]}>Verification & security status</Text>
           </View>
 
           <View style={styles.stepList}>
-            {/* PAN Verified */}
             <View style={[styles.stepItem, { borderBottomColor: borderSubtleCol }]}>
-              <View style={[styles.iconDot, { backgroundColor: posSoft }]}>
-                <CheckCircle2 size={15} color={posColor} />
+              <View style={[styles.iconDot, { backgroundColor: profile?.email_verified ? posSoft : warnSoft }]}>
+                {profile?.email_verified ? (
+                  <CheckCircle2 size={15} color={posColor} />
+                ) : (
+                  <Clock size={15} color={warnColor} />
+                )}
               </View>
               <View style={styles.stepTextCol}>
-                <Text style={[styles.stepTitle, { color: text1 }]}>PAN verified</Text>
-                <Text style={[styles.stepSub, { color: text3 }]}>NSDL · 12 Mar 2024</Text>
-              </View>
-            </View>
-
-            {/* Aadhaar e-KYC */}
-            <View style={[styles.stepItem, { borderBottomColor: borderSubtleCol }]}>
-              <View style={[styles.iconDot, { backgroundColor: posSoft }]}>
-                <CheckCircle2 size={15} color={posColor} />
-              </View>
-              <View style={styles.stepTextCol}>
-                <Text style={[styles.stepTitle, { color: text1 }]}>Aadhaar e-KYC</Text>
-                <Text style={[styles.stepSub, { color: text3 }]}>DigiLocker · 12 Mar 2024</Text>
-              </View>
-            </View>
-
-            {/* Video / Selfie */}
-            <View style={[styles.stepItem, { borderBottomColor: borderSubtleCol }]}>
-              <View style={[styles.iconDot, { backgroundColor: posSoft }]}>
-                <CheckCircle2 size={15} color={posColor} />
-              </View>
-              <View style={styles.stepTextCol}>
-                <Text style={[styles.stepTitle, { color: text1 }]}>Video / selfie liveness</Text>
-                <Text style={[styles.stepSub, { color: text3 }]}>12 Mar 2024</Text>
-              </View>
-            </View>
-
-            {/* Periodic re-KYC due */}
-            <View style={[styles.stepItem, { borderBottomWidth: 0 }]}>
-              <View style={[styles.iconDot, { backgroundColor: warnSoft }]}>
-                <Clock size={15} color={warnColor} />
-              </View>
-              <View style={styles.stepTextCol}>
-                <Text style={[styles.stepTitle, { color: text1 }]}>Periodic re-KYC due</Text>
+                <Text style={[styles.stepTitle, { color: text1 }]}>Email verification</Text>
                 <Text style={[styles.stepSub, { color: text3 }]}>
-                  Mar 2027 · we’ll remind you 30 days before
+                  {profile?.email_verified ? 'Verified' : 'Not verified'}
+                </Text>
+              </View>
+            </View>
+
+            <View style={[styles.stepItem, { borderBottomColor: borderSubtleCol }]}>
+              <View style={[styles.iconDot, { backgroundColor: profile?.mobile_verified ? posSoft : warnSoft }]}>
+                {profile?.mobile_verified ? (
+                  <CheckCircle2 size={15} color={posColor} />
+                ) : (
+                  <Clock size={15} color={warnColor} />
+                )}
+              </View>
+              <View style={styles.stepTextCol}>
+                <Text style={[styles.stepTitle, { color: text1 }]}>Mobile verification</Text>
+                <Text style={[styles.stepSub, { color: text3 }]}>
+                  {profile?.mobile_verified ? 'Verified' : 'Not verified'}
+                </Text>
+              </View>
+            </View>
+
+            <View style={[styles.stepItem, { borderBottomColor: borderSubtleCol }]}>
+              <View style={[styles.iconDot, { backgroundColor: profile?.kyc_status === 'approved' ? posSoft : warnSoft }]}>
+                {profile?.kyc_status === 'approved' ? (
+                  <CheckCircle2 size={15} color={posColor} />
+                ) : (
+                  <Clock size={15} color={warnColor} />
+                )}
+              </View>
+              <View style={styles.stepTextCol}>
+                <Text style={[styles.stepTitle, { color: text1 }]}>KYC verification</Text>
+                <Text style={[styles.stepSub, { color: text3 }]}>{formatKycStatus(profile?.kyc_status)}</Text>
+              </View>
+            </View>
+
+            <View style={[styles.stepItem, { borderBottomWidth: 0 }]}>
+              <View style={[styles.iconDot, { backgroundColor: profile?.two_fa_enabled ? posSoft : warnSoft }]}>
+                {profile?.two_fa_enabled ? (
+                  <CheckCircle2 size={15} color={posColor} />
+                ) : (
+                  <Clock size={15} color={warnColor} />
+                )}
+              </View>
+              <View style={styles.stepTextCol}>
+                <Text style={[styles.stepTitle, { color: text1 }]}>Two-factor authentication (2FA)</Text>
+                <Text style={[styles.stepSub, { color: text3 }]}>
+                  {profile?.two_fa_enabled ? 'Enabled' : 'Disabled'}
                 </Text>
               </View>
             </View>
           </View>
         </View>
 
-        {/* ---------------- CARD 3: NOMINEE ---------------- */}
+        {/* Commented out — static mock PAN/Aadhaar/Liveness, Nominee & Linked bank accounts (APIs not integrated yet)
         <View style={[styles.card, { backgroundColor: cardBg, borderColor: borderCol }]}>
-          <View style={styles.cardHeaderWithBtn}>
-            <Text style={[styles.cardTitle, { color: text1 }]}>Nominee</Text>
-            <TouchableOpacity
-              style={[styles.smallBtn, { backgroundColor: btnSecondaryBg }]}
-              activeOpacity={0.8}
-              onPress={() => {
-                setInputName(nomineeAdded ? nomineeName : '');
-                setInputRelation(nomineeAdded ? nomineeRelation : 'Spouse');
-                setNomineeModalVisible(true);
-              }}>
-              <Text style={[styles.smallBtnText, { color: text1 }]}>
-                {nomineeAdded ? 'Edit nominee' : '+ Add nominee'}
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          {nomineeAdded ? (
-            <View style={[styles.nomineeBox, { backgroundColor: isDark ? '#1C1D21' : '#FAFAFA', borderColor: borderSubtleCol }]}>
-              <View style={styles.nomineeRow}>
-                <View style={[styles.iconDot, { backgroundColor: posSoft }]}>
-                  <Users size={14} color={posColor} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.nomineeName, { color: text1 }]}>{nomineeName}</Text>
-                  <Text style={[styles.nomineeRel, { color: text3 }]}>{nomineeRelation} · Verified</Text>
-                </View>
-              </View>
-            </View>
-          ) : (
-            <Text style={[styles.nomineeDesc, { color: text2 }]}>
-              Add a nominee so your funds reach your family without a court process. Recommended for every Indian investor.
-            </Text>
-          )}
+          <Text>Nominee & Linked bank accounts</Text>
         </View>
-
-        {/* ---------------- CARD 4: LINKED BANK ACCOUNTS ---------------- */}
-        <View style={[styles.card, { backgroundColor: cardBg, borderColor: borderCol }]}>
-          <View style={styles.cardHeaderWithBtn}>
-            <Text style={[styles.cardTitle, { color: text1 }]}>Linked bank accounts</Text>
-            <TouchableOpacity
-              style={[styles.smallBtn, { backgroundColor: btnSecondaryBg }]}
-              activeOpacity={0.8}
-              onPress={() => navigation.navigate('Wallet', { initialTab: 'bank' })}>
-              <Text style={[styles.smallBtnText, { color: text1 }]}>Manage</Text>
-            </TouchableOpacity>
-          </View>
-
-          <View style={styles.rowsList}>
-            {/* Bank 1 */}
-            <View style={[styles.row, { borderBottomColor: borderSubtleCol }]}>
-              <View style={styles.bankNameCol}>
-                <Building2 size={16} color={text2} style={{ marginRight: 8 }} />
-                <Text style={[styles.rowLabel, { color: text1 }]}>HDFC Bank ••4321</Text>
-              </View>
-              <View style={[styles.statusPill, { backgroundColor: posSoft }]}>
-                <View style={[styles.statusDot, { backgroundColor: posColor }]} />
-                <Text style={[styles.statusPillText, { color: posColor }]}>Primary · verified</Text>
-              </View>
-            </View>
-
-            {/* Bank 2 */}
-            <View style={[styles.row, { borderBottomWidth: 0 }]}>
-              <View style={styles.bankNameCol}>
-                <Building2 size={16} color={text2} style={{ marginRight: 8 }} />
-                <Text style={[styles.rowLabel, { color: text1 }]}>SBI ••1103</Text>
-              </View>
-              <View style={[styles.statusPill, { backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(22,23,27,0.06)' }]}>
-                <Text style={[styles.statusPillText, { color: text3 }]}>Verified</Text>
-              </View>
-            </View>
-          </View>
-        </View>
+        */}
 
       </ScrollView>
 
@@ -367,7 +415,7 @@ export default function PersonalProfile({ navigation }: any) {
               <Text style={[styles.modalTitle, { color: text1 }]}>
                 {nomineeAdded ? 'Edit nominee' : 'Add nominee'}
               </Text>
-              <TouchableOpacity onPress={() => setNomineeModalVisible(false)}>
+              <TouchableOpacity onPress={() => setNomineeModalVisible(false)} hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                 <X size={20} color={text2} />
               </TouchableOpacity>
             </View>
@@ -394,7 +442,8 @@ export default function PersonalProfile({ navigation }: any) {
                         ? { backgroundColor: '#3E63DD', borderColor: '#3E63DD' }
                         : { backgroundColor: btnSecondaryBg, borderColor: 'transparent' },
                     ]}
-                    onPress={() => setInputRelation(rel)}>
+                    onPress={() => setInputRelation(rel)}
+                    hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
                     <Text style={[styles.relPillText, { color: isSelected ? '#FFFFFF' : text1 }]}>
                       {rel}
                     </Text>
@@ -406,56 +455,94 @@ export default function PersonalProfile({ navigation }: any) {
             <TouchableOpacity
               style={styles.modalPrimaryBtn}
               activeOpacity={0.85}
-              onPress={handleSaveNominee}>
+              onPress={handleSaveNominee}
+              hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}>
               <Text style={styles.modalPrimaryBtnText}>Save nominee</Text>
             </TouchableOpacity>
           </View>
         </View>
       </Modal>
 
-      {/* ---------------- MODAL: CHANGE EMAIL / MOBILE ---------------- */}
-      <Modal
-        visible={changeModalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setChangeModalVisible(false)}>
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: text1 }]}>
-                Change {changeType === 'email' ? 'Email Address' : 'Mobile Number'}
-              </Text>
-              <TouchableOpacity onPress={() => setChangeModalVisible(false)}>
-                <X size={20} color={text2} />
-              </TouchableOpacity>
-            </View>
+      {/* ---------------- MODAL: CHANGE EMAIL (2-STEP API) ---------------- */}
+      <ChangeEmailModal
+        visible={changeEmailModalVisible}
+        currentEmail={profile?.email || user.email}
+        navigation={navigation}
+        onClose={() => setChangeEmailModalVisible(false)}
+        onSuccess={({ email, message, withdrawLockedUntil }) => {
+          setProfile((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  email,
+                  email_verified: true,
+                  ...(withdrawLockedUntil ? { withdraw_locked_until: withdrawLockedUntil } : {}),
+                }
+              : prev,
+          );
+          if (withdrawLockedUntil) {
+            setWithdrawLockModal({
+              visible: true,
+              lockedUntil: withdrawLockedUntil,
+              message,
+            });
+          } else {
+            showToast(message || 'Email changed successfully');
+          }
+        }}
+      />
 
-            <Text style={[styles.inputLabel, { color: text3, marginTop: 14 }]}>
-              New {changeType === 'email' ? 'Email' : 'Mobile Number'}
-            </Text>
-            <TextInput
-              style={[styles.input, { backgroundColor: isDark ? '#1C1D21' : '#FAFAFA', borderColor: borderCol, color: text1 }]}
-              placeholder={changeType === 'email' ? 'name@example.com' : '+91 98765 43210'}
-              placeholderTextColor={text3}
-              keyboardType={changeType === 'email' ? 'email-address' : 'phone-pad'}
-              autoCapitalize="none"
-              value={changeInput}
-              onChangeText={setChangeInput}
-            />
+      {/* ---------------- MODAL: CHANGE MOBILE (2-STEP API) ---------------- */}
+      <ChangeMobileModal
+        visible={changeMobileModalVisible}
+        currentMobile={profile?.mobile || user.phone}
+        navigation={navigation}
+        onClose={() => setChangeMobileModalVisible(false)}
+        onSuccess={({ mobile, message, withdrawLockedUntil }) => {
+          setProfile((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  mobile,
+                  mobile_verified: true,
+                  ...(withdrawLockedUntil ? { withdraw_locked_until: withdrawLockedUntil } : {}),
+                }
+              : prev,
+          );
+          if (withdrawLockedUntil) {
+            setWithdrawLockModal({
+              visible: true,
+              lockedUntil: withdrawLockedUntil,
+              message,
+            });
+          } else {
+            showToast(message || 'Mobile number changed successfully');
+          }
+        }}
+      />
 
-            <Text style={[styles.modalHint, { color: text3 }]}>
-              We will send a verification code to confirm this change.
-            </Text>
+      {/* ---------------- MODAL: UPDATE PROFILE NAME (PUT /user/profile) ---------------- */}
+      <ChangeNameModal
+        visible={changeNameModalVisible}
+        currentName={profile?.name || (user.name && user.name !== 'Trader' ? user.name : '')}
+        kycStatus={profile?.kyc_status}
+        navigation={navigation}
+        onClose={() => setChangeNameModalVisible(false)}
+        onSuccess={({ name, message }) => {
+          setProfile((prev) => (prev ? { ...prev, name } : prev));
+          showToast(message || 'Profile name updated successfully', 'success');
+        }}
+      />
 
-            <TouchableOpacity
-              style={styles.modalPrimaryBtn}
-              activeOpacity={0.85}
-              onPress={handleSaveChange}>
-              <Text style={styles.modalPrimaryBtnText}>Send verification code</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
+      {/* 24h Withdrawals Disabled Countdown Popup */}
+      <WithdrawalLockModal
+        visible={withdrawLockModal.visible}
+        withdrawLockedUntil={withdrawLockModal.lockedUntil}
+        message={withdrawLockModal.message}
+        onClose={() => setWithdrawLockModal({ visible: false, lockedUntil: null })}
+      />
+
+      <AuthToast message={toastMsg} variant={toastVariant} />
     </SafeAreaView>
   );
 }
